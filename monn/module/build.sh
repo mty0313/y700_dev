@@ -11,8 +11,8 @@ AJ="$BASE/platform-36/android.jar"
 LIBS="./libs"
 OUT="./build"
 KS="./y700mon.jks"
-VERSION_CODE=12
-VERSION_NAME=0.3.1
+VERSION_CODE=16
+VERSION_NAME=0.4.3
 APK_NAME="y700-mon-${VERSION_NAME}.apk"
 
 die() { print -u2 "错误: $*"; exit 1 }

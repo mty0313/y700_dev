@@ -62,9 +62,9 @@ final class MonHooks {
             Class<?> c = Class.forName(CLS_HW_INFO_VIEW, false, cl);
             Method touch = c.getDeclaredMethod("onTouchEvent", MotionEvent.class);
             m.hook(touch).setId("y700mon:touch").intercept(chain -> {
+                Object self = chain.getThisObject();
+                Object arg = chain.getArg(0);
                 try {
-                    Object self = chain.getThisObject();
-                    Object arg = chain.getArg(0);
                     if (self instanceof View && arg instanceof MotionEvent
                             && Bar.handleTouch((View) self, (MotionEvent) arg)) {
                         return true;                    // 吸附态：吞掉事件，窗口不可拖
@@ -72,7 +72,16 @@ final class MonHooks {
                 } catch (Throwable t) {
                     m.log(Log.ERROR, TAG, "touch hook failed", t);
                 }
-                return chain.proceed();
+                Object result = chain.proceed();
+                try {
+                    // 宿主处理完再看一眼：手指抬起时把拖动后的窗口位置记下来
+                    if (self instanceof View && arg instanceof MotionEvent) {
+                        Bar.afterTouch((View) self, (MotionEvent) arg);
+                    }
+                } catch (Throwable t) {
+                    m.log(Log.ERROR, TAG, "touch after failed", t);
+                }
+                return result;
             });
             m.log(Log.INFO, TAG, "hooked FloatingHwInfoView.onTouchEvent");
         } catch (Throwable t) {

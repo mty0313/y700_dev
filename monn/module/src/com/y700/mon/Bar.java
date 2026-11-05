@@ -84,9 +84,15 @@ final class Bar {
     private static final int PIN_PAD_V_DP = 1;
     private static final int PIN_MIN_H_DP = 22;
 
-    /** 双击判定：单拍最长按压 300ms、位移不超过系统 touch slop、两拍间隔不超过 500ms。 */
+    /**
+     * 双击判定：单拍最长按压 300ms、位移不超过系统 touch slop、两拍间隔不超过
+     * {@link #DOUBLE_GAP_MS}。这个值同时也是"单击动作延迟执行"的等待时长 ——
+     * 必须等到双击窗口过去才能确定这是单击，否则双击会先收缩一次再吸附。
+     * Android 自己的双击超时就是 300ms（ViewConfiguration.getDoubleTapTimeout），
+     * 早先写 500ms 属于保守值，单击手感会慢半拍（0.4.2 收到 300）。
+     */
     private static final long TAP_MAX_MS = 300L;
-    private static final long DOUBLE_GAP_MS = 500L;
+    private static final long DOUBLE_GAP_MS = 300L;
 
     /** 布局诊断（`y700_mon_probe=1`）最多打几拍，见 dumpLayoutIfProbe。 */
     private static final int LAYOUT_DUMPS = 8;
@@ -126,6 +132,24 @@ final class Bar {
     private float tapDownX, tapDownY;
     private boolean tapMoved;
     private int touchSlop = -1;
+
+    /** 只显示这一项（null = 全部）；单击图标切换，状态存在 {@link State#K_ONLY}。 */
+    private String only;
+    /** 单击后待执行的选择：等双击窗口过去再落地，免得双击先触发一次收缩。 */
+    private String pendingOnly;
+
+    /** 见 {@link #pendingOnly}；延迟 {@link #DOUBLE_GAP_MS} 执行。 */
+    private final Runnable applyPending = new Runnable() {
+        @Override
+        public void run() {
+            String id = pendingOnly;
+            pendingOnly = null;
+            if (id == null || pinned) return;
+            // 再点同一组 = 展开全部（比较的是图标分组键，不是单个 id）
+            boolean same = only != null && Icons.groupKey(only).equals(Icons.groupKey(id));
+            selectOnly(same ? null : id);
+        }
+    };
 
     private Bar(Context ctx, Source source, Object owner, List<String> items) {
         this.ctx = ctx;
@@ -188,8 +212,10 @@ final class Bar {
         if (bar.panels.isEmpty()) return;
         CURRENT = bar;
         bar.resizeOwner(self);
+        bar.restore(self);                  // 上一次的吸附状态 / 单项 / 位置
         Sampler.start(ctx);
-        Log.i(TAG, "hw takeover ok, items=" + bar.items);
+        Log.i(TAG, "hw takeover ok, items=" + bar.items + " only=" + bar.only
+                + " pinned=" + bar.pinned);
         MAIN.post(bar.ticker);
     }
 
@@ -331,10 +357,18 @@ final class Bar {
                 long now = ev.getEventTime();
                 boolean tap = !tapMoved && now - tapDownAt <= TAP_MAX_MS;
                 if (tap && lastTapAt != 0 && now - lastTapAt <= DOUBLE_GAP_MS) {
+                    // 双击：取消待执行的单击，切吸附
                     lastTapAt = 0;
+                    pendingOnly = null;
+                    MAIN.removeCallbacks(applyPending);
                     togglePin();
                 } else {
                     lastTapAt = tap ? now : 0;
+                    if (tap && !pinned) {
+                        // 单击：先记下点中的项，等双击窗口过去再执行（双击不该先收缩一次）
+                        pendingOnly = hitItem(ev);
+                        if (pendingOnly != null) MAIN.postDelayed(applyPending, DOUBLE_GAP_MS);
+                    }
                 }
                 break;
             }
@@ -345,6 +379,37 @@ final class Bar {
                 break;
         }
         return pinned;
+    }
+
+    /**
+     * 单击的落点换算成"项 id"：按屏幕坐标命中某个格子，取该格子里**第一个** id
+     * （cpu 格子里有 cpu+ctemp，点芯片区域算点 CPU；gpu 格子同理算 GPU）。
+     */
+    private String hitItem(MotionEvent ev) {
+        float rx = ev.getRawX();
+        float ry = ev.getRawY();
+        int[] loc = new int[2];
+        for (Panel p : panels) {
+            for (Cell c : p.cells) {
+                if (!(c.cell instanceof View)) continue;
+                c.cell.getLocationOnScreen(loc);
+                if (rx >= loc[0] && rx < loc[0] + c.cell.getWidth()
+                        && ry >= loc[1] && ry < loc[1] + c.cell.getHeight()) {
+                    return firstIdOf(c.cell);
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 同一个格子里第一个 Cell 的 id（cells 是按添加顺序排的）。 */
+    private String firstIdOf(ViewGroup cell) {
+        for (Panel p : panels) {
+            for (Cell c : p.cells) {
+                if (c.cell == cell) return c.id;
+            }
+        }
+        return null;
     }
 
     private int slop() {
@@ -393,6 +458,9 @@ final class Bar {
             fill(panel);
         }
         render();
+        // 记下来，下次窗口重建（切游戏 / 重开助手）直接还原
+        State.pinned(ctx, pinned);
+        if (!pinned) State.pos(ctx, savedX, savedY);
         try {
             if (ownerView.isAttachedToWindow()) w.updateViewLayout(ownerView, lp);
         } catch (Throwable t) {
@@ -400,6 +468,132 @@ final class Bar {
         }
         Log.i(TAG, (pinned ? "pinned" : "unpinned") + " x=" + lp.x + " y=" + lp.y
                 + " gravity=" + lp.gravity);
+    }
+
+    /**
+     * 新窗口第一次 attach 时还原上一次的状态：吸附 / 只显示某项 / 悬浮位置。
+     * 首次运行（三个键都不存在）就保持宿主给的默认值。
+     */
+    private void restore(View self) {
+        Object p = Refl.get(self, "params");
+        Object wm = Refl.get(self, "windowManager");
+        if (!(p instanceof WindowManager.LayoutParams)) return;
+        WindowManager.LayoutParams lp = (WindowManager.LayoutParams) p;
+
+        String wantOnly = State.only(ctx);
+        if (wantOnly != null && (!items.contains(wantOnly))) wantOnly = null;
+        int[] pos = State.pos(ctx);
+
+        savedGravity = lp.gravity;
+        savedW = lp.width;
+        savedH = lp.height;
+        savedX = pos != null ? pos[0] : lp.x;
+        savedY = pos != null ? pos[1] : lp.y;
+        only = wantOnly;
+
+        boolean wantPin = State.pinned(ctx);
+        if (wantPin) {
+            pinned = true;
+            textSp = PIN_TEXT_SP;
+            iconDp = PIN_ICON_DP;
+            lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            lp.x = 0;
+            lp.y = 0;
+        } else if (pos != null) {
+            pinned = false;
+            lp.x = Math.max(0, Math.min(pos[0], ctx.getResources().getDisplayMetrics().widthPixels - dp(40)));
+            lp.y = pos[1];
+        }
+        for (Panel panel : panels) {
+            if (panel.pillBg) stylePill(panel.box);
+            fill(panel);
+        }
+        render();
+        try {
+            if (self.isAttachedToWindow() && wm instanceof WindowManager) {
+                ((WindowManager) wm).updateViewLayout(self, lp);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "restore failed", t);
+        }
+        if (!pinned) clampIntoPanel();
+        Log.i(TAG, "restore pinned=" + pinned + " only=" + only + " pos=" + lp.x + "," + lp.y);
+    }
+
+    /**
+     * 单击图标：只显示这一项；再点同一项则展开全部（复刻宿主 onlyShowType 的收缩行为）。
+     * 状态写进 {@link State#K_ONLY}，下次开窗沿用。
+     */
+    private void selectOnly(String id) {
+        only = id;
+        State.only(ctx, id);
+        for (Panel panel : panels) fill(panel);
+        render();
+        clampIntoPanel();
+        Log.i(TAG, "only=" + (id == null ? "all" : id));
+    }
+
+    /**
+     * 条子变宽后可能会伸出屏幕（贴右边时 x 是"距右内缩"，宽度一涨左边缘就跑到屏幕外）。
+     * 这里在布局完成后把 x/y 夹回屏幕内：只夹不安全的方向，不动用户正常拖到的位置。
+     */
+    private void clampIntoPanel() {
+        if (ownerView == null) return;
+        MAIN.postDelayed(() -> {
+            if (pinned || ownerView == null) return;
+            Object p = Refl.get(ownerView, "params");
+            Object wm = Refl.get(ownerView, "windowManager");
+            if (!(p instanceof WindowManager.LayoutParams) || !(wm instanceof WindowManager)) return;
+            WindowManager.LayoutParams lp = (WindowManager.LayoutParams) p;
+            // 用**自己的 box** 量，而不是 ownerView：刚 restore 的那一瞬间宿主可能还没按
+            // wrap_content 重新布局，ownerView.getWidth() 会给一个旧的整屏尺寸，
+            // 于是把合法位置错误地夹走（0.4.2 实测把 922,266 夹成 888,279 的元凶）。
+            int w = 0;
+            int h = 0;
+            for (Panel panel : panels) {
+                if (!panel.pillBg) continue;
+                w = Math.max(w, panel.box.getWidth());
+                h = Math.max(h, panel.box.getHeight());
+            }
+            if (w <= 0 || h <= 0) return;
+            w += dp(4);
+            h += dp(4);
+            int sw = ctx.getResources().getDisplayMetrics().widthPixels;
+            int sh = ctx.getResources().getDisplayMetrics().heightPixels;
+            int nx = Math.max(0, Math.min(lp.x, sw - w));
+            int ny = Math.max(0, Math.min(lp.y, sh - h));
+            if (nx == lp.x && ny == lp.y) return;
+            lp.x = nx;
+            lp.y = ny;
+            try {
+                ((WindowManager) wm).updateViewLayout(ownerView, lp);
+            } catch (Throwable ignored) {
+            }
+            savedX = nx;
+            savedY = ny;
+            State.pos(ctx, nx, ny);
+            Log.i(TAG, "clamped to " + nx + "," + ny);
+        }, 80);
+    }
+
+    /** 拖动结束后把窗口位置记下来（吸附态不记，位置固定为 0,0）。 */
+    static void afterTouch(View self, MotionEvent ev) {
+        Bar bar = CURRENT;
+        if (bar == null || bar.owner != self) return;
+        bar.savePosIfNeeded(ev);
+    }
+
+    private void savePosIfNeeded(MotionEvent ev) {
+        if (pinned || ownerView == null) return;
+        if (ev.getActionMasked() != MotionEvent.ACTION_UP) return;
+        Object p = Refl.get(ownerView, "params");
+        if (!(p instanceof WindowManager.LayoutParams)) return;
+        WindowManager.LayoutParams lp = (WindowManager.LayoutParams) p;
+        if (lp.x == savedX && lp.y == savedY) return;
+        savedX = lp.x;
+        savedY = lp.y;
+        State.pos(ctx, savedX, savedY);
+        Log.i(TAG, "pos saved " + savedX + "," + savedY);
     }
 
     /** 吸附态下宿主可能自己改窗口位置（切横竖屏、切游戏），每拍校正回顶端居中。 */
@@ -567,7 +761,13 @@ final class Bar {
                     List<String> fresh = Items.read(ctx);
                     if (!fresh.equals(items)) {
                         items = fresh;
+                        // 收缩项被从配置里删掉了就展开全部，别让条子空着
+                        if (only != null && !items.contains(only)) {
+                            only = null;
+                            State.only(ctx, null);
+                        }
                         for (Panel p : panels) fill(p);
+                        clampIntoPanel();
                         Log.i(TAG, "items changed -> " + items);
                     }
                 }
@@ -691,7 +891,7 @@ final class Bar {
         List<List<String>> out = new ArrayList<>();
         List<String> cur = null;
         String curKey = null;
-        for (String id : items) {
+        for (String id : visibleItems()) {
             String key = Icons.groupKey(id);
             if (cur == null || !key.equals(curKey)) {
                 cur = new ArrayList<>();
@@ -700,6 +900,23 @@ final class Bar {
             }
             cur.add(id);
         }
+        return out;
+    }
+
+    /**
+     * 实际要显示的项：`only == null` 时是配置里的全部，否则只有被点中的那一项
+     * （复刻宿主 onlyShowType 的"收成一个小条"）。
+     */
+    private List<String> visibleItems() {
+        if (only == null) return items;
+        // 按图标分组收缩：点 CPU 保留 cpu+ctemp、点 GPU 保留 gpu+gtemp+gpupct，
+        // 其余项各自一组（groupKey 就是它自己）
+        String key = Icons.groupKey(only);
+        List<String> out = new ArrayList<>();
+        for (String id : items) {
+            if (Icons.groupKey(id).equals(key)) out.add(id);
+        }
+        if (out.isEmpty()) out.add(only);
         return out;
     }
 
