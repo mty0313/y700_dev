@@ -350,10 +350,13 @@ final class Power {
 
     // ---------------------------------------------------------------- 格式
 
+    /**
+     * 只用 W 一种形态，固定一位小数：921mW → "0.9W"，6.2W → "6.2W"，12.3W → "12.3W"。
+     * 2026-11-05 24:0x 按需求去掉 mW 形态（原来 &lt;1W 会显示 "133mW"，宽且和别项不统一）。
+     * 这样 pwr 的槽位只要按 "88.8W" 这种 5 字符样本开，读数变短时留白更少。
+     */
     private static String fmt(long mw) {
         if (mw <= 0) return "0.0W";
-        if (mw < 1000) return mw + "mW";
-        double w = mw / 1000.0;
-        return String.format(Locale.US, w < 10 ? "%.1fW" : "%.0fW", w);
+        return String.format(Locale.US, "%.1fW", mw / 1000.0);
     }
 }

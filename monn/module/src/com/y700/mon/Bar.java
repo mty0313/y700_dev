@@ -45,17 +45,27 @@ final class Bar {
     private static final long TICK_MS = 500L;
     private static final long CFG_MS = 5000L;
     /**
-     * 图标边长与它到读数的间距。宿主原版 20dp；2026-11-05 16:37 按需求放到 22dp
-     * （描边风格不变，只是整体大一号）。
+     * 读数字号（sp）。槽位宽度（slotWidthPx）和 ensureFits 都从同一支 Paint 推出来，
+     * 所以改字号时格子宽度自动跟着变，不会出现「字小了格子没缩」。
+     * 2026-11-05 23:45：13 → 12（紧凑化）。
      */
-    private static final int ICON_DP = 22;
-    private static final int ICON_GAP_DP = 3;
-    /** 同一图标后多个读数之间的间距。 */
-    private static final int VALUE_GAP_DP = 6;
-    /** 相邻两组之间的半间距（左右各加一次，所以组间距 = 2×这个值）。 */
-    private static final int GROUP_GAP_DP = 6;
-    /** pill 左右内边距。 */
-    private static final int PAD_H_DP = 14;
+    private static final int TEXT_SP = 12;
+    /**
+     * 图标边长与它到读数的间距。宿主原版 20dp，16:37 放大到 22dp，
+     * 23:45 紧凑化回到 20dp（描边风格与色值不变）。图标本身是 20dp 的 vector，
+     * 字形只占中间 ~16dp，留 1dp 间距视觉上仍有 3dp 左右，所以 0.2.3 收到 1dp。
+     */
+    private static final int ICON_DP = 20;
+    private static final int ICON_GAP_DP = 1;
+    /** 同一图标后多个读数之间的间距。0.2.3：4 → 3（槽位本身已留白，不需要大间距）。 */
+    private static final int VALUE_GAP_DP = 3;
+    /** 相邻两组之间的半间距（左右各加一次，所以组间距 = 2×这个值 = 4dp）。 */
+    private static final int GROUP_GAP_DP = 2;
+    /** pill 左右内边距。0.2.3：11 → 10。 */
+    private static final int PAD_H_DP = 10;
+    /** pill 上下内边距与最小高度（36dp 是 13sp 时代的尺寸，12sp 收到 30dp）。 */
+    private static final int PAD_V_DP = 4;
+    private static final int MIN_H_DP = 30;
     /** 布局诊断（`y700_mon_probe=1`）最多打几拍，见 dumpLayoutIfProbe。 */
     private static final int LAYOUT_DUMPS = 8;
 
@@ -76,7 +86,7 @@ final class Bar {
 
     private List<String> items = new ArrayList<>();
     private long lastCfgAt;
-    /** 13sp 粗体的测量 Paint（算槽位宽度用），只建一次。 */
+    /** {@link #TEXT_SP} 粗体的测量 Paint（算槽位宽度用），只建一次。 */
     private Paint textPaint;
     /** 诊断用：已打印过几次布局（见 dumpLayoutIfProbe）。 */
     private int layoutDumps;
@@ -199,11 +209,11 @@ final class Bar {
                 bg.setColor(0x99151515);
                 bg.setCornerRadius(dp(19));
                 box.setBackground(bg);
-                // 56dp 是宿主原生的高度，13sp 的单行内容在里面上下各空 ~10dp，太虚。
-                // 2026-11-05 按需求压到 36dp（13sp 行高 ≈15.4dp + 上下各 5dp 内边距），
-                // 19dp 圆角在半高（18dp）之上，所以实际渲染成了胶囊形，跟原版仍是同一套观感。
-                box.setMinimumHeight(dp(36));
-                box.setPadding(dp(PAD_H_DP), dp(5), dp(PAD_H_DP), dp(5));
+                // 56dp 是宿主的原高度。16:2x 压到 36dp，23:45 跟着 12sp 再收到 30dp
+                // （12sp 行高 ≈14.2dp + 上下各 4dp 内边距）；19dp 圆角 > 半高 15dp，
+                // 所以仍是胶囊形，跟原版是同一套观感。
+                box.setMinimumHeight(dp(MIN_H_DP));
+                box.setPadding(dp(PAD_H_DP), dp(PAD_V_DP), dp(PAD_H_DP), dp(PAD_V_DP));
             } else {
                 int pad = dp(2);
                 box.setPadding(pad, pad, pad, pad);
@@ -564,7 +574,7 @@ final class Bar {
             String id = ids.get(i);
             TextView value = new TextView(ctx);
             value.setTextColor(0xFFFFFFFF);
-            value.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            value.setTextSize(TypedValue.COMPLEX_UNIT_SP, TEXT_SP);
             value.setTypeface(Typeface.DEFAULT_BOLD);
             // 槽内左对齐：读数短的时候留白落在右边，数字起点不动
             value.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -603,7 +613,7 @@ final class Bar {
             w += slotWidthPx(ids.get(i));
             if (i > 0) w += dp(VALUE_GAP_DP);
         }
-        return w + dp(2);
+        return w + dp(1);       // 每组留 1dp 取整余量；不够时由 ensureFits 兜底放宽
     }
 
     /**
@@ -614,13 +624,13 @@ final class Bar {
         return (int) Math.ceil(textPaint().measureText(sampleText(id))) + dp(1);
     }
 
-    /** 13sp 粗体的测量 Paint，只建一次（每次 fill 都 new TextView 太浪费）。 */
+    /** {@link #TEXT_SP} 粗体的测量 Paint，只建一次（每次 fill 都 new TextView 太浪费）。 */
     private Paint textPaint() {
         if (textPaint == null) {
             TextView probe = new TextView(ctx);
             probe.setIncludeFontPadding(false);
             probe.setTypeface(Typeface.DEFAULT_BOLD);
-            probe.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            probe.setTextSize(TypedValue.COMPLEX_UNIT_SP, TEXT_SP);
             textPaint = probe.getPaint();
         }
         return textPaint;
@@ -642,20 +652,24 @@ final class Bar {
             case Items.GPU:
                 return "8888MHz";
             case Items.TEMP:
-                // 机身温度到不了 100，但 "100.0°C" 位数够宽，直接用它兜住（和显示值同形）
-                return "100.0°C";
+                // 机身温度到不了 100，用 5 字符的 "88.8°C" 覆盖 0~99.9°C 即可（0.2.3 从
+                // "100.0°C" 收窄一档）。真到 100°C 以上时 ensureFits 会放宽，只增不减。
+                return "88.8°C";
             case Items.GPUPCT:
                 return "100%";
             case Items.CTEMP:
             case Items.GTEMP:
-                return "100.0°C";
+                return "88.8°C";
             case Items.PWR:
-                // 功耗有两种形态：≥1W 走 "12.3W"，<1W 走 "133mW"。'm' 比 '.' 宽，
-                // 早先按 "12.3W" 开槽，一掉到 mW 就被 ensureFits 撑开（图标跟着挪），
-                // 所以按 "999mW" 开槽 —— 两种形态都装得下。
-                return "999mW";
+                // 0.2.4 起功耗只有 W 一种形态（"0.9W" / "6.2W" / "12.3W"）。
+                // 0.2.7 定稿：按 5 字符的 "88.8W" 开槽，覆盖 0.0~99.9W —— 插电充电时
+                // 电池侧功率可能上 10W+，这样永远不会被 ensureFits 撑宽（宁可平时留一格白）。
+                // （0.2.5 曾试过 4 字符的 "9.9W" 省 19px，但 ≥10W 会让条子变宽，回退。）
+                return "88.8W";
             case Items.BATT:
-                return "100%";
+                // 宿主 batteryValueView 给的是纯数字（"87" / "100"），不带 %，
+                // 所以按 "100" 开槽（0.2.3 从 "100%" 收窄）。
+                return "100";
             case Items.TIME:
                 return "88:88";
             default:
@@ -673,13 +687,17 @@ final class Bar {
      *
      * 只处理「固定宽度」的格子：width 是 0（weighted 等分）或 -2（wrap_content）都不动，
      * 否则会把灵动岛网格的等分布局改写成绝对宽度（v0.1 的隐患，该分支此前从未触发）。
+     *
+     * 这里的取整余量必须与 {@link #cellWidthPx} 保持一致（都是 dp(1)）：0.2.3 把那边从
+     * dp(2) 收到 dp(1) 时漏了这里，导致每格首帧都会"need 比 width 大 1dp"而悄悄长宽 2~3px，
+     * 宽度变得依赖渲染历史（0.2.5 实测同一个游戏两次启动能差 9px）。
      */
     private void ensureFits(View cell) {
         ViewGroup.LayoutParams lp = cell.getLayoutParams();
         if (lp == null || lp.width <= 0) return;
         if (!(cell instanceof ViewGroup)) return;
         ViewGroup cg = (ViewGroup) cell;
-        int need = iconWidth(cell) + dp(2);
+        int need = iconWidth(cell) + dp(1);
         for (int i = 0; i < cg.getChildCount(); i++) {
             View c = cg.getChildAt(i);
             if (c instanceof TextView) {

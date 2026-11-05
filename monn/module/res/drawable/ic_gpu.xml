@@ -3,17 +3,13 @@
   GPU：小显卡。左边挡板（比板卡高）+ 板卡 + 风扇。
   18dp 渲染只有 42px：上一版板卡拉得太长、风扇太小（r5.5≈7px），缩下来像相机；
   这一版把风扇放大到 r6.5 并在 20dp 下渲染（47px），圆是圆的，「卡 + 风扇」才看得出来。
+  0.2.8：去掉 30% 黑圆底，只留白色字形（条子本身是 #99151515，对比度足够）。
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="20dp"
     android:height="20dp"
     android:viewportWidth="60"
     android:viewportHeight="60">
-
-    <path
-        android:fillAlpha="0.30"
-        android:fillColor="#000000"
-        android:pathData="M30,30m-30,0a30,30 0,1 1,60 0a30,30 0,1 1,-60 0" />
 
     <!-- 挡板 -->
     <path

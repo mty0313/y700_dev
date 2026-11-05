@@ -4,18 +4,13 @@
   和宿主的 ic_charging_transparent（26×64 px 的竖条）不同，这枚是完整电池轮廓：
   顶部一个短帽 + 圆角体，20dp 渲染约 47px。
   比例调过一轮：早先 20×30 太窄，缩下来像手机，现在放到 24×31，体宽/高 ≈ 0.77 才读得出是电池。
-  视觉语言与 ic_gpu / ic_pwr 一致：30% 黑圆底 + 88% 白描边。
+  视觉语言与 ic_gpu / ic_pwr 一致：88% 白描边；0.2.8 起去掉 30% 黑圆底。
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="20dp"
     android:height="20dp"
     android:viewportWidth="60"
     android:viewportHeight="60">
-
-    <path
-        android:fillAlpha="0.30"
-        android:fillColor="#000000"
-        android:pathData="M30,30m-30,0a30,30 0,1 1,60 0a30,30 0,1 1,-60 0" />
 
     <!-- 正极帽 -->
     <path

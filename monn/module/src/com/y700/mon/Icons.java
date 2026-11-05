@@ -22,9 +22,11 @@ import java.util.Map;
  *   竖电池      batt（电量）；time 按需求不带图标
  *
  * 来源顺序：**模块自带 → 宿主同名 → 无图标（不挂 ImageView）**。
- * 自带 3 枚（`ic_gpu` / `ic_pwr` / `ic_batt`）：宿主的 ic_floating_hw_gpu 画的是显示器、没有显卡语义；
- * 功耗与电量宿主压根没有合适的（`ic_charging_transparent` 是 26×64 px 竖条，压到 18dp 只剩 7dp 宽）。
- * 其余 3 枚借宿主的 drawable，造型统一为「30% 黑圆底 + 88% 白字形」，24dp vector。
+ * 0.2.8 起 6 枚全部自带：
+ *   `ic_fps` / `ic_cpu` / `ic_temp` 字形取自宿主同名 vector，但**去掉了 30% 黑圆底**
+ *   （用户反馈"图标背后有黑圆圈"）；宿主的 `ic_floating_hw_*` 只留作兜底。
+ *   `ic_gpu` / `ic_pwr` / `ic_batt` 本来就是自绘（宿主的 gpu 画的是显示器、功耗和电量没有合适的）。
+ * 全部是 20dp vector，白色字形直接贴在 pill（#99151515）上，不再需要圆底保证对比度。
  *
  * 为什么不直接 getIdentifier(name, "drawable", "com.y700.mon") 问宿主：
  * 一个 Resources 只认自己 AssetManager 里的资源，别的包它看不见，必须
@@ -134,16 +136,16 @@ final class Icons {
     private static String[] names(String id) {
         switch (id) {
             case Items.FPS:
-                return new String[]{null, "ic_floating_hw_fps"};
+                return new String[]{"ic_fps", "ic_floating_hw_fps"};
             case Items.CPU:
             case Items.CTEMP:
-                return new String[]{null, "ic_floating_hw_cpu"};
+                return new String[]{"ic_cpu", "ic_floating_hw_cpu"};
             case Items.GPU:
             case Items.GTEMP:
             case Items.GPUPCT:
                 return new String[]{"ic_gpu", HOST_GPU};
             case Items.TEMP:
-                return new String[]{null, HOST_TEMP};
+                return new String[]{"ic_temp", HOST_TEMP};
             case Items.PWR:
                 return new String[]{"ic_pwr", null};
             case Items.BATT:
