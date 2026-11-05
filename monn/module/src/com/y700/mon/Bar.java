@@ -1,0 +1,725 @@
+package com.y700.mon;
+
+import android.content.Context;
+import android.graphics.Paint;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 接管游戏助手的监控条 UI。
+ *
+ * 主目标：com.zui.game.service.ui.hw.FloatingHwInfoView
+ *   extends LinearLayout，inflate(R.layout.floating_hw_info, this)；
+ *   内部 floating_hw_root（ConstraintLayout）里放 CPU/GPU/帧率/温度/时间/电量，
+ *   点击切换 onlyShowType（0=全量，1=cpu，2=gpu，3=fps，4=温度），拖动改 WindowManager params.x/y。
+ *
+ * 兼容目标：com.zui.game.service.ui.island.IslandWindow（灵动岛，横屏左侧 2×2 面板 / 竖屏顶部横条）
+ *
+ * 接管手法一致：把宿主原生内容整体 GONE，往同一个父容器里挂自己的 LinearLayout，
+ * 值从宿主已经算好的 TextView 里轮询（宿主的数据源不用自己重写）。
+ *
+ * 线程模型（v0.2）：
+ *   - 采集（sysfs 温度/GPU 占用、BatteryManager、debug 落盘）全部在 Sampler 的后台线程，
+ *     主线程只用 500ms 的 ticker 把 volatile 缓存刷进 TextView；
+ *   - ticker 是唯一驱动，顺带做配置热重读（5s）、原生内容压制和自身存活自检（retire）。
+ */
+final class Bar {
+    private static final String TAG = MainHook.TAG;
+    private static final String BOX_TAG = "y700mon:box";
+    private static final long TICK_MS = 500L;
+    private static final long CFG_MS = 5000L;
+    /**
+     * 图标边长与它到读数的间距。宿主原版 20dp；2026-11-05 16:37 按需求放到 22dp
+     * （描边风格不变，只是整体大一号）。
+     */
+    private static final int ICON_DP = 22;
+    private static final int ICON_GAP_DP = 3;
+    /** 同一图标后多个读数之间的间距。 */
+    private static final int VALUE_GAP_DP = 6;
+    /** 相邻两组之间的半间距（左右各加一次，所以组间距 = 2×这个值）。 */
+    private static final int GROUP_GAP_DP = 6;
+    /** pill 左右内边距。 */
+    private static final int PAD_H_DP = 14;
+    /** 布局诊断（`y700_mon_probe=1`）最多打几拍，见 dumpLayoutIfProbe。 */
+    private static final int LAYOUT_DUMPS = 8;
+
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static Bar CURRENT;
+
+    /** 取一个监控项的显示文本。leftSide 仅灵动岛用（左窗读 left* 字段）。 */
+    interface Source {
+        String value(String id, boolean leftSide);
+    }
+
+    private final Context ctx;
+    private final Source source;
+    private final Object owner;          // FloatingHwInfoView 或 IslandWindow
+    /** 存活自检用：hw 路径是 FloatingHwInfoView 自己；island 的 owner 不是 View，为 null（见 ticker）。 */
+    private final View ownerView;
+    private final List<Panel> panels = new ArrayList<>();
+
+    private List<String> items = new ArrayList<>();
+    private long lastCfgAt;
+    /** 13sp 粗体的测量 Paint（算槽位宽度用），只建一次。 */
+    private Paint textPaint;
+    /** 诊断用：已打印过几次布局（见 dumpLayoutIfProbe）。 */
+    private int layoutDumps;
+
+    private Bar(Context ctx, Source source, Object owner, List<String> items) {
+        this.ctx = ctx;
+        this.source = source;
+        this.owner = owner;
+        this.ownerView = owner instanceof View ? (View) owner : null;
+        this.items = items;
+    }
+
+    private static final class Panel {
+        final ViewGroup parent;
+        final LinearLayout box;
+        final boolean grid;      // true = 两列网格（灵动岛左窗），false = 单行 pill
+        /** 这个面板上的所有读数格，render() 直接平铺遍历，不再靠 View 树 + tag 反推。 */
+        final List<Cell> cells = new ArrayList<>();
+
+        Panel(ViewGroup parent, LinearLayout box, boolean grid) {
+            this.parent = parent;
+            this.box = box;
+            this.grid = grid;
+        }
+    }
+
+    /** 一个读数：TextView + 它所在的格子（ensureFits 要改格子的宽度）+ 项 id。 */
+    private static final class Cell {
+        final TextView view;
+        final ViewGroup cell;
+        final String id;
+
+        Cell(TextView view, ViewGroup cell, String id) {
+            this.view = view;
+            this.cell = cell;
+            this.id = id;
+        }
+    }
+
+    // ---------------------------------------------------------------- 入口
+
+    /** FloatingHwInfoView.onAttachedToWindow 之后调用。 */
+    static void takeoverHw(final View self) {
+        if (self == null) return;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            MAIN.post(() -> takeoverHw(self));
+            return;
+        }
+        if (CURRENT != null && CURRENT.owner == self) {
+            CURRENT.enforce();
+            return;
+        }
+        // MonHooks 只保证了 instanceof View；inflate 出来的根是 ConstraintLayout，
+        // 正常必是 ViewGroup，这里防御宿主改结构时把 ClassCastException 留在主线程
+        if (!(self instanceof ViewGroup)) return;
+        Context ctx = self.getContext();
+        if (ctx == null) return;
+        Bar bar = new Bar(ctx, new HwSource(self), self, Items.read(ctx));
+        bar.attach((ViewGroup) self, false, true);
+        Probe.maybeRun(ctx);
+        if (bar.panels.isEmpty()) return;
+        CURRENT = bar;
+        bar.resizeOwner(self);
+        Sampler.start(ctx);
+        Log.i(TAG, "hw takeover ok, items=" + bar.items);
+        MAIN.post(bar.ticker);
+    }
+
+    /** IslandWindow.showLeft / showLandscape / updateView 之后调用。 */
+    static void takeoverIsland(final Object win) {
+        if (win == null) return;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            MAIN.post(() -> takeoverIsland(win));
+            return;
+        }
+        if (CURRENT != null && CURRENT.owner == win) {
+            CURRENT.enforce();
+            return;
+        }
+        Context ctx = (Context) Refl.get(win, "context");
+        if (ctx == null) return;
+        Bar bar = new Bar(ctx, new IslandSource(win), win, Items.read(ctx));
+        View top = (View) Refl.get(win, "landscapeRootView");
+        View left = (View) Refl.get(win, "leftRoot");
+        if (top instanceof ViewGroup) bar.attach((ViewGroup) top, false, false);
+        if (left instanceof ViewGroup) bar.attach((ViewGroup) left, true, false);
+        if (bar.panels.isEmpty()) return;
+        CURRENT = bar;
+        Sampler.start(ctx);
+        Log.i(TAG, "island takeover ok, roots=" + bar.panels.size() + " items=" + bar.items);
+        MAIN.post(bar.ticker);
+    }
+
+    static void enforce(Object owner) {
+        Bar bar = CURRENT;
+        if (bar == null || bar.owner != owner) return;
+        bar.enforce();
+    }
+
+    private void enforce() {
+        for (Panel p : panels) {
+            hideNative(p);
+            if (p.parent.getVisibility() != View.VISIBLE) p.parent.setVisibility(View.VISIBLE);
+        }
+        render();
+    }
+
+    // ---------------------------------------------------------------- 挂载
+
+    private void attach(ViewGroup parent, boolean grid, boolean pillBg) {
+        try {
+            LinearLayout box = new LinearLayout(ctx);
+            box.setTag(BOX_TAG);
+            box.setOrientation(grid ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+            box.setGravity(grid ? Gravity.TOP | Gravity.CENTER_HORIZONTAL : Gravity.CENTER_VERTICAL);
+            if (pillBg) {
+                // 原生底在 floating_hw_root 上（shape_floating_hw_bg: #99151515 / 19dp 圆角 / 56dp 高），
+                // 被一起 GONE 了，这里按同样参数补一层
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(0x99151515);
+                bg.setCornerRadius(dp(19));
+                box.setBackground(bg);
+                // 56dp 是宿主原生的高度，13sp 的单行内容在里面上下各空 ~10dp，太虚。
+                // 2026-11-05 按需求压到 36dp（13sp 行高 ≈15.4dp + 上下各 5dp 内边距），
+                // 19dp 圆角在半高（18dp）之上，所以实际渲染成了胶囊形，跟原版仍是同一套观感。
+                box.setMinimumHeight(dp(36));
+                box.setPadding(dp(PAD_H_DP), dp(5), dp(PAD_H_DP), dp(5));
+            } else {
+                int pad = dp(2);
+                box.setPadding(pad, pad, pad, pad);
+            }
+            // 同一个 view 可能被复用（窗口移除后又加回来，中间 retire 过一次），
+            // 先把上一轮留下的 box 清掉，避免同一个父容器里叠两条。
+            for (int i = parent.getChildCount() - 1; i >= 0; i--) {
+                if (BOX_TAG.equals(parent.getChildAt(i).getTag())) parent.removeViewAt(i);
+            }
+            parent.addView(box);
+            ViewGroup.LayoutParams lp = box.getLayoutParams();
+            lp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            box.setLayoutParams(lp);
+
+            Panel panel = new Panel(parent, box, grid);
+            panels.add(panel);
+            fill(panel);
+            hideNative(panel);
+            Log.i(TAG, "attach grid=" + grid + " parent=" + parent.getClass().getName());
+        } catch (Throwable t) {
+            Log.e(TAG, "attach failed", t);
+        }
+    }
+
+    /** 原生内容整体隐藏，只留自己的 box。 */
+    private void hideNative(Panel p) {
+        ViewGroup g = p.parent;
+        for (int i = 0; i < g.getChildCount(); i++) {
+            View child = g.getChildAt(i);
+            if (child == p.box) continue;
+            if (child.getVisibility() != View.GONE) child.setVisibility(View.GONE);
+        }
+    }
+
+    /** 宿主窗口尺寸是按原布局写死的，改成 wrap 才能装下自定义项。 */
+    private void resizeOwner(View self) {
+        try {
+            Object p = Refl.get(self, "params");
+            Object wm = Refl.get(self, "windowManager");
+            if (!(p instanceof WindowManager.LayoutParams) || !(wm instanceof WindowManager)) return;
+            WindowManager.LayoutParams lp = (WindowManager.LayoutParams) p;
+            lp.width = WindowManager.LayoutParams.WRAP_CONTENT;
+            lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
+            if (self.isAttachedToWindow()) {
+                ((WindowManager) wm).updateViewLayout(self, lp);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "resizeOwner failed", t);
+        }
+    }
+
+    // ---------------------------------------------------------------- 数据
+
+    /** 直接读宿主已经格式化好的 TextView（含单位），不重写采集链路；pwr 宿主没有，自己采。 */
+    private static final class HwSource implements Source {
+        private final View self;
+
+        HwSource(View self) {
+            this.self = self;
+        }
+
+        @Override
+        public String value(String id, boolean leftSide) {
+            String own = ownText(id);
+            if (own != null) return own;
+            String field;
+            switch (id) {
+                case Items.CPU:
+                    field = "cpuTextView";
+                    break;
+                case Items.GPU:
+                    field = "gpuTextView";
+                    break;
+                case Items.FPS:
+                    field = "fpsTextView";
+                    break;
+                case Items.TEMP:
+                    field = "tempTextView";
+                    break;
+                case Items.BATT:
+                    field = "batteryValueView";
+                    break;
+                case Items.TIME:
+                    field = "timeTextView";
+                    break;
+                default:
+                    return "--";
+            }
+            View v = (View) Refl.get(self, field);
+            if (v instanceof TextView) {
+                CharSequence cs = ((TextView) v).getText();
+                if (cs != null && cs.length() > 0) return cs.toString();
+            }
+            return "--";
+        }
+    }
+
+    /**
+     * 两条取值路径共同的前缀：pwr 与自采项（宿主没有）先在这里答，答不了返回 null，
+     * 再由各自的宿主字段兜底（hw 读 TextView、island 拼 leftXxxValue）。
+     */
+    private static String ownText(String id) {
+        if (Items.PWR.equals(id)) return Power.text();
+        return selfValue(id);
+    }
+
+    /** 自采项（宿主没有的）；不是自采项返回 null。读的都是后台线程写好的缓存。 */
+    private static String selfValue(String id) {
+        switch (id) {
+            case Items.GPUPCT:
+                return Metrics.gpuPercent();
+            case Items.CTEMP:
+                return Metrics.cpuTemp();
+            case Items.GTEMP:
+                return Metrics.gpuTemp();
+            default:
+                return null;
+        }
+    }
+
+    private static final class IslandSource implements Source {
+        private final Object win;
+
+        IslandSource(Object win) {
+            this.win = win;
+        }
+
+        @Override
+        public String value(String id, boolean leftSide) {
+            String own = ownText(id);
+            if (own != null) return own;
+            String cap;
+            switch (id) {
+                case Items.FPS:
+                    cap = "Fps";
+                    break;
+                case Items.CPU:
+                    cap = "Cpu";
+                    break;
+                case Items.GPU:
+                    cap = "Gpu";
+                    break;
+                case Items.TEMP:
+                    cap = "Temperature";
+                    break;
+                default:
+                    return "--";
+            }
+            View v = (View) Refl.get(win, (leftSide ? "left" : "") + cap + "Value");
+            if (v instanceof TextView) {
+                CharSequence cs = ((TextView) v).getText();
+                if (cs != null && cs.length() > 0) return cs.toString();
+            }
+            return "--";
+        }
+    }
+
+    private final Runnable ticker = new Runnable() {
+        @Override
+        public void run() {
+            long t0 = SystemClock.uptimeMillis();
+            try {
+                // 被新 Bar 顶替了：这条 ticker 到此为止，不再 repost
+                if (CURRENT != Bar.this) return;
+                // 宿主把窗口关了（退游戏）：View 脱离 Window，收摊。
+                // island 分支的 owner 不是 View（ownerView == null），这里没有自检，
+                // 但该 ROM 上灵动岛从未被创建，接受这个已知边界。
+                if (ownerView != null && !ownerView.isAttachedToWindow()) {
+                    retire();
+                    return;
+                }
+                long now = System.currentTimeMillis();
+                if (now - lastCfgAt > CFG_MS) {
+                    lastCfgAt = now;
+                    List<String> fresh = Items.read(ctx);
+                    if (!fresh.equals(items)) {
+                        items = fresh;
+                        for (Panel p : panels) fill(p);
+                        Log.i(TAG, "items changed -> " + items);
+                    }
+                }
+                for (Panel p : panels) hideNative(p);
+                render();
+            } catch (Throwable t) {
+                Log.w(TAG, "tick failed", t);
+            }
+            long cost = SystemClock.uptimeMillis() - t0;
+            if (cost > 16) Log.w(TAG, "tick slow: " + cost + "ms");
+            MAIN.postDelayed(this, TICK_MS);
+        }
+    };
+
+    /** 宿主窗口没了：停掉 ticker（不再 repost）和后台采样线程。 */
+    private void retire() {
+        CURRENT = null;
+        Sampler.stop();
+        Log.i(TAG, "hw retire");
+    }
+
+    /**
+     * 把缓存值刷进格子。平铺遍历 Panel.cells，只读 volatile 缓存，不做任何 IO，
+     * 值没变连 setText/measureText 都省掉。
+     */
+    private void render() {
+        for (Panel p : panels) {
+            for (Cell c : p.cells) {
+                String text = format(c.id, source.value(c.id, p.grid));
+                if (!text.contentEquals(c.view.getText())) {
+                    c.view.setText(text);
+                    ensureFits(c.cell);
+                }
+            }
+        }
+        dumpLayoutIfProbe();
+    }
+
+    /**
+     * 显示前的整形。
+     *
+     * 1. FPS 去单位：宿主给的是 "60fps"，条子上只留数字。
+     * 2. ℃ → "°C"：`℃`（U+2103）在 Roboto 里没有，会回退到 Noto CJK。回退字体不仅字形
+     *    整体偏下，还会把这个 TextView 的 ascent 撑大 → 控件变高 → CENTER_VERTICAL 之下
+     *    拉丁数字整体下沉 2px，和旁边的 "342MHz" 底边对不齐（实测 118 vs 116，℃ 本身 120）。
+     *    换成两个拉丁字符 "°C" 后三者的基线完全一致。
+     */
+    private static String format(String id, String text) {
+        if (text == null) return "--";
+        if (Items.FPS.equals(id)) text = stripUnit(text, "fps");
+        if (text.indexOf('℃') >= 0) text = text.replace("℃", "°C");
+        return text;
+    }
+
+    /**
+     * 诊断（`settings put system y700_mon_probe 1`）：连续打印几次各读数的屏幕 x，
+     * 用来核对"读数变化时图标的 x 不动"。只在探针打开时跑，最多打 {@link #LAYOUT_DUMPS} 次，
+     * 正常用不会有任何开销（一次 Settings 读 + 几个 getLocationOnScreen）。
+     */
+    private void dumpLayoutIfProbe() {
+        if (layoutDumps >= LAYOUT_DUMPS) return;
+        if (!Probe.isOn(ctx)) {
+            layoutDumps = LAYOUT_DUMPS;      // 关着就直接放弃，别每拍读一次 Settings
+            return;
+        }
+        layoutDumps++;
+        StringBuilder sb = new StringBuilder("layout: ");
+        int[] loc = new int[2];
+        for (Panel p : panels) {
+            for (Cell c : p.cells) {
+                c.view.getLocationOnScreen(loc);
+                sb.append(c.id).append('=').append(loc[0])
+                        .append('/').append(c.view.getWidth())
+                        .append('[').append(c.view.getText()).append("] ");
+            }
+        }
+        Log.i(TAG, sb.toString());
+    }
+
+    /** 去掉尾部单位：stripUnit("60fps","fps") -> "60"；剥完为空或本来不是数字就原样返回。 */
+    private static String stripUnit(String text, String unit) {
+        if (text == null) return "--";
+        String s = text.trim();
+        if (s.length() <= unit.length()) return s;
+        if (!s.regionMatches(true, s.length() - unit.length(), unit, 0, unit.length())) return s;
+        String body = s.substring(0, s.length() - unit.length()).trim();
+        if (body.isEmpty()) return s;
+        // 只剥"纯数值 + 单位"的情况，别的（比如 "挂起"、"--"）原样留着
+        for (int i = 0; i < body.length(); i++) {
+            char c = body.charAt(i);
+            if ((c < '0' || c > '9') && c != '.' && c != '-') return s;
+        }
+        return body;
+    }
+
+    // ---------------------------------------------------------------- 渲染
+
+    private void fill(Panel p) {
+        p.cells.clear();
+        p.box.removeAllViews();
+        List<List<String>> groups = groups();
+        if (p.grid) {
+            LinearLayout row = null;
+            for (int i = 0; i < groups.size(); i++) {
+                if (i % 2 == 0) row = newRow(p.box, true);
+                addGroup(p, row, groups.get(i), true);
+            }
+        } else {
+            LinearLayout row = newRow(p.box, false);
+            for (List<String> g : groups) addGroup(p, row, g, false);
+        }
+    }
+
+    /**
+     * 相邻且同图标的项合成一组：一个图标后面跟几个读数。
+     * 比如 cpu+ctemp 共用芯片图标 → `🔲 2.11GHz 36.8°C`，gpu+gtemp+gpupct 共用显卡图标
+     * → `🎴 342MHz 35.2°C 11%`。这样默认的 10 项只画 6 个图标（time 不带图标）。
+     */
+    private List<List<String>> groups() {
+        List<List<String>> out = new ArrayList<>();
+        List<String> cur = null;
+        String curKey = null;
+        for (String id : items) {
+            String key = Icons.groupKey(id);
+            if (cur == null || !key.equals(curKey)) {
+                cur = new ArrayList<>();
+                curKey = key;
+                out.add(cur);
+            }
+            cur.add(id);
+        }
+        return out;
+    }
+
+    private LinearLayout newRow(LinearLayout box, boolean weighted) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        box.addView(row, new LinearLayout.LayoutParams(
+                weighted ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        return row;
+    }
+
+    /**
+     * 一组 = 「图标 + 一个或多个读数」，整条 bar 顺着排一行。
+     *
+     * 同一组里的读数共用左边那个图标，中间只留 6dp 间距，所以看起来是
+     * 「芯片 2.11GHz 36.8°C」这样一簇，而不是每个数字都顶一个图标。
+     * 建出来的每个 TextView 顺手记进 Panel.cells，render() 直接照着刷。
+     *
+     * 位置固定（2026-11-05 16:42）：每个读数都占一个**按最宽可能读数预留的槽**
+     * （`TextView.setMinWidth(slotWidthPx)`），槽内左对齐，格子本身也是左对齐
+     * （`Gravity.START`）。这样读数从 "9" 变成 "120"，只有槽里的空白变少，
+     * 图标和后面每一项的 x 坐标都不动 —— 之前是 `Gravity.CENTER`，整组内容被
+     * 重新居中，读数一变长图标就跟着左右挪。
+     */
+    private void addGroup(Panel p, LinearLayout row, List<String> ids, boolean weighted) {
+        LinearLayout cell = new LinearLayout(ctx);
+        cell.setOrientation(LinearLayout.HORIZONTAL);
+        // 不能 CENTER：内容比格子窄时会被重新居中，图标位置就跟着读数长度漂
+        cell.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+
+        int iconW = 0;
+        Drawable icon = Icons.forItem(ctx, ids.get(0));
+        if (icon != null) {
+            ImageView iv = new ImageView(ctx);
+            iv.setImageDrawable(icon);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            LinearLayout.LayoutParams ilp =
+                    new LinearLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP));
+            ilp.gravity = Gravity.CENTER_VERTICAL;
+            ilp.rightMargin = dp(ICON_GAP_DP);
+            cell.addView(iv, ilp);
+            iconW = dp(ICON_DP) + dp(ICON_GAP_DP);
+        }
+
+        for (int i = 0; i < ids.size(); i++) {
+            String id = ids.get(i);
+            TextView value = new TextView(ctx);
+            value.setTextColor(0xFFFFFFFF);
+            value.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            value.setTypeface(Typeface.DEFAULT_BOLD);
+            // 槽内左对齐：读数短的时候留白落在右边，数字起点不动
+            value.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            value.setIncludeFontPadding(false);
+            value.setSingleLine(true);
+            // 预留「该项最宽可能读数」的宽度；读数超预期时才由 ensureFits 兜底放宽
+            value.setMinWidth(slotWidthPx(id));
+            value.setText("--");
+            LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) vlp.leftMargin = dp(VALUE_GAP_DP);
+            cell.addView(value, vlp);
+            p.cells.add(new Cell(value, cell, id));
+        }
+
+        LinearLayout.LayoutParams lp = weighted
+                ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                : new LinearLayout.LayoutParams(iconW + cellWidthPx(ids),
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (!weighted) {
+            lp.leftMargin = dp(GROUP_GAP_DP);
+            lp.rightMargin = dp(GROUP_GAP_DP);
+        }
+        row.addView(cell, lp);
+    }
+
+    /**
+     * 一组的固定宽度（px，不含图标）= 各读数槽位之和。
+     *
+     * 不用 wrap_content 是因为读数一变长变短，整条 bar 就会左右伸缩（这是之前的毛病）；
+     * 也不用硬编码 dp 表，因为字号/字宽跟设备密度绑定，硬编码不是紧了就是松了。
+     */
+    private int cellWidthPx(List<String> ids) {
+        int w = 0;
+        for (int i = 0; i < ids.size(); i++) {
+            w += slotWidthPx(ids.get(i));
+            if (i > 0) w += dp(VALUE_GAP_DP);
+        }
+        return w + dp(2);
+    }
+
+    /**
+     * 单个读数预留的宽度：按「该项最宽可能读数」实测 +1dp 余量。
+     * 每个读数各占一个自己的槽，读数变短时只有槽内留白变多，不会把邻居挤走。
+     */
+    private int slotWidthPx(String id) {
+        return (int) Math.ceil(textPaint().measureText(sampleText(id))) + dp(1);
+    }
+
+    /** 13sp 粗体的测量 Paint，只建一次（每次 fill 都 new TextView 太浪费）。 */
+    private Paint textPaint() {
+        if (textPaint == null) {
+            TextView probe = new TextView(ctx);
+            probe.setIncludeFontPadding(false);
+            probe.setTypeface(Typeface.DEFAULT_BOLD);
+            probe.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            textPaint = probe.getPaint();
+        }
+        return textPaint;
+    }
+
+    /**
+     * 每项可能出现的「最宽读数」，只用来算槽位宽度，不参与显示。
+     *
+     * 注意：这台机器的字体是**比例数字**，'4' 比 '3' 窄 8px（实测 cpu 按 "4.61GHz" 留的 121px
+     * 装不下 "3.40GHz" 的 129px，把后面的 ctemp 挤了 8px）。所以数值项一律用最宽的 '8' 取上限，
+     * 不能拿「某个真实读数」当样本 —— 否则某些读数一变长，后面的图标照样会被挤动。
+     */
+    private static String sampleText(String id) {
+        switch (id) {
+            case Items.FPS:
+                return "888";
+            case Items.CPU:
+                return "8.88GHz";
+            case Items.GPU:
+                return "8888MHz";
+            case Items.TEMP:
+                // 机身温度到不了 100，但 "100.0°C" 位数够宽，直接用它兜住（和显示值同形）
+                return "100.0°C";
+            case Items.GPUPCT:
+                return "100%";
+            case Items.CTEMP:
+            case Items.GTEMP:
+                return "100.0°C";
+            case Items.PWR:
+                // 功耗有两种形态：≥1W 走 "12.3W"，<1W 走 "133mW"。'm' 比 '.' 宽，
+                // 早先按 "12.3W" 开槽，一掉到 mW 就被 ensureFits 撑开（图标跟着挪），
+                // 所以按 "999mW" 开槽 —— 两种形态都装得下。
+                return "999mW";
+            case Items.BATT:
+                return "100%";
+            case Items.TIME:
+                return "88:88";
+            default:
+                return "--";
+        }
+    }
+
+    /**
+     * 一组内容比格子还宽时才放宽（只增不减），保证任何读数都不会被裁掉。
+     *
+     * 每个读数的实际占宽是 max(实测文本, 槽位宽)：TextView 是 WR_CONTENT + setMinWidth，
+     * 文本短于槽时占的是槽位宽。只按文本累计会低估——一条读数超出槽、同组其它读数又
+     * 明显短于槽时（比例数字下很常见，如 cpu "2.11GHz" 比 "8.88GHz" 样本窄 10+px），
+     * Σ文本 ≤ 格子宽、Σmax(文本,槽) 已超，兜底不触发、末尾读数被裁出格子。
+     *
+     * 只处理「固定宽度」的格子：width 是 0（weighted 等分）或 -2（wrap_content）都不动，
+     * 否则会把灵动岛网格的等分布局改写成绝对宽度（v0.1 的隐患，该分支此前从未触发）。
+     */
+    private void ensureFits(View cell) {
+        ViewGroup.LayoutParams lp = cell.getLayoutParams();
+        if (lp == null || lp.width <= 0) return;
+        if (!(cell instanceof ViewGroup)) return;
+        ViewGroup cg = (ViewGroup) cell;
+        int need = iconWidth(cell) + dp(2);
+        for (int i = 0; i < cg.getChildCount(); i++) {
+            View c = cg.getChildAt(i);
+            if (c instanceof TextView) {
+                TextView tv = (TextView) c;
+                int w = tv.getMinWidth();
+                CharSequence cs = tv.getText();
+                if (cs != null) {
+                    w = Math.max(w, (int) Math.ceil(tv.getPaint().measureText(cs.toString())));
+                }
+                need += w;
+            }
+            ViewGroup.LayoutParams clp = c.getLayoutParams();
+            if (clp instanceof ViewGroup.MarginLayoutParams) {
+                need += ((ViewGroup.MarginLayoutParams) clp).leftMargin;
+            }
+        }
+        if (need > lp.width) {
+            lp.width = need;
+            cell.setLayoutParams(lp);
+        }
+    }
+
+    /** 格子里图标（含间距）占的宽度；没有图标就是 0。 */
+    private static int iconWidth(View cell) {
+        if (!(cell instanceof ViewGroup)) return 0;
+        ViewGroup cg = (ViewGroup) cell;
+        int w = 0;
+        for (int i = 0; i < cg.getChildCount(); i++) {
+            View c = cg.getChildAt(i);
+            if (!(c instanceof ImageView)) continue;
+            ViewGroup.LayoutParams clp = c.getLayoutParams();
+            if (clp != null && clp.width > 0) w += clp.width;
+            if (clp instanceof ViewGroup.MarginLayoutParams) {
+                w += ((ViewGroup.MarginLayoutParams) clp).rightMargin;
+            }
+        }
+        return w;
+    }
+
+    private int dp(int v) {
+        return (int) (v * ctx.getResources().getDisplayMetrics().density + 0.5f);
+    }
+}

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  浮窗本体（顶部一长条）。子项由 FloatService 按「显示项目」的勾选动态生成，
+  所以这里只留一个空容器。
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/bar"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_bar"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingLeft="12dp"
+    android:paddingTop="7dp"
+    android:paddingRight="12dp"
+    android:paddingBottom="7dp" />

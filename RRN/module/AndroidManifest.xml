@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.y700.rrn">
+
+    <application
+        android:label="Y700 刷新率锁定"
+        android:hasCode="true"
+        android:allowBackup="false" />
+
+</manifest>

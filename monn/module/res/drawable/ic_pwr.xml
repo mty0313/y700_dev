@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:viewportWidth="60"
+    android:viewportHeight="60">
+    <!-- 圆形半透明底，和宿主原生图标同一套视觉语言 -->
+    <path
+        android:fillAlpha="0.30"
+        android:fillColor="#000000"
+        android:pathData="M30,30m-30,0a30,30 0,1 1,60 0a30,30 0,1 1,-60 0" />
+    <!-- 闪电：电池功耗 -->
+    <path
+        android:fillAlpha="0.88"
+        android:fillColor="#FFFFFF"
+        android:pathData="M33,13L19,33L28,33L26,47L41,26L31,26Z" />
+</vector>

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  GPU：小显卡。左边挡板（比板卡高）+ 板卡 + 风扇。
+  18dp 渲染只有 42px：上一版板卡拉得太长、风扇太小（r5.5≈7px），缩下来像相机；
+  这一版把风扇放大到 r6.5 并在 20dp 下渲染（47px），圆是圆的，「卡 + 风扇」才看得出来。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:viewportWidth="60"
+    android:viewportHeight="60">
+
+    <path
+        android:fillAlpha="0.30"
+        android:fillColor="#000000"
+        android:pathData="M30,30m-30,0a30,30 0,1 1,60 0a30,30 0,1 1,-60 0" />
+
+    <!-- 挡板 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeAlpha="0.88"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="4"
+        android:pathData="M11,15L11,41" />
+
+    <!-- 板卡：38×18，左侧留出 PCB，右侧装风扇 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeAlpha="0.88"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.5"
+        android:pathData="M20,19L48,19A4,4 0 0 1 52,23L52,33A4,4 0 0 1 48,37L20,37A4,4 0 0 1 16,33L16,23A4,4 0 0 1 20,19Z" />
+
+    <!-- 风扇 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeAlpha="0.88"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3"
+        android:pathData="M37,28m-6.5,0a6.5,6.5 0 1 1,13 0a6.5,6.5 0 1 1,-13 0" />
+</vector>

@@ -1,0 +1,59 @@
+# ============================================================================
+# y700_dev 工作区（TB323FU / Y700 Gen5）
+#
+# 原则：源码、文档、构建脚本、签名身份进仓库；
+#       第三方二进制工具链、大体积 dump、构建产物不进。
+# 忽略不等于删除——文件仍在磁盘上，只是不纳入版本控制。
+# ============================================================================
+
+# ---------- macOS / 编辑器 ----------
+.DS_Store
+._*
+# 编辑器原子写入留下的临时文件（形如 .MainActivity.java.PfsDFR）
+.*.??????
+
+# ---------- 构建产物 ----------
+**/build/
+**/out/
+*.apk
+*.apk.idsig
+*.dex
+*.class
+
+# RR/build 是指向 ../.build 的软链接
+RR/build
+
+# ---------- 编译工具链（第三方二进制，按 AGENTS.md §8 自备）----------
+# 只保留签名身份：keystore 重建会让设备侧 adb install -r 报签名冲突
+/.build/*
+!/.build/overlay.keystore
+# .build 里自制的小工具与 overlay 源，属于源码不是二进制
+!/.build/make_module.sh
+!/.build/make_overlay.sh
+!/.build/inner_names.txt
+!/.build/overlay_src/
+!/.build/module_staging/
+RRN/.toolchain/
+
+# 上游框架发布包（Vector / Zygisk-Next）
+RRN/dist/
+
+# ---------- vendored 上游仓库与历史二进制 ----------
+rootProcedure/tools/
+rootProcedure/extracted/
+rootProcedure/dump/
+rootProcedure/work/
+rootProcedure/payload/
+
+# ---------- 分析用原始数据（约 100M，报告与脚本仍在仓库里）----------
+battAnalysis/batterystats_*.txt
+battAnalysis/analysis/events*.jsonl
+
+# ---------- 探测 / 临时产物 ----------
+.work/
+monn/.work/
+**/.shots/
+**/.workbuddy/tmp/
+*.log
+__pycache__/
+*.pyc

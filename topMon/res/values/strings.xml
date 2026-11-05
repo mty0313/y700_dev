@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TOP监控</string>
+
+    <!-- 磁贴名称（控制中心面板里显示的名字） -->
+    <string name="tile_label">监控浮窗</string>
+
+    <!-- 界面 -->
+    <string name="ui_subtitle">控制中心里的「监控浮窗」开关。点一下浮出来，再点一下收掉。</string>
+    <string name="ui_card_status">状态</string>
+    <string name="ui_card_items">显示项目</string>
+    <string name="ui_card_actions">操作</string>
+    <string name="ui_refresh">刷新</string>
+
+    <string name="ui_perm_ok">悬浮窗权限：已授予</string>
+    <string name="ui_perm_need">悬浮窗权限：未授予 —— 不授权浮窗画不出来</string>
+    <string name="ui_running_yes">浮窗：运行中</string>
+    <string name="ui_running_no">浮窗：已关闭</string>
+    <string name="ui_root_ok">root：已授权，数据通道可用</string>
+    <string name="ui_root_fail">root：未授权 —— 没有 root 读不到任何数值</string>
+    <string name="ui_root_checking">root：检测中…</string>
+
+    <string name="ui_btn_start">开启浮窗</string>
+    <string name="ui_btn_stop">关闭浮窗</string>
+    <string name="ui_btn_perm">授予悬浮窗权限</string>
+    <string name="ui_btn_tile">把磁贴加入控制中心</string>
+
+    <string name="ui_added">已加到控制中心面板</string>
+    <string name="ui_add_manual">已加入候选：下拉快捷面板 → 编辑 → 手动拖上去</string>
+</resources>

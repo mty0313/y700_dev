@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  电量：竖着的电池（正极朝上），描边版。
+  和宿主的 ic_charging_transparent（26×64 px 的竖条）不同，这枚是完整电池轮廓：
+  顶部一个短帽 + 圆角体，20dp 渲染约 47px。
+  比例调过一轮：早先 20×30 太窄，缩下来像手机，现在放到 24×31，体宽/高 ≈ 0.77 才读得出是电池。
+  视觉语言与 ic_gpu / ic_pwr 一致：30% 黑圆底 + 88% 白描边。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:viewportWidth="60"
+    android:viewportHeight="60">
+
+    <path
+        android:fillAlpha="0.30"
+        android:fillColor="#000000"
+        android:pathData="M30,30m-30,0a30,30 0,1 1,60 0a30,30 0,1 1,-60 0" />
+
+    <!-- 正极帽 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeAlpha="0.88"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="4"
+        android:pathData="M25.5,13L34.5,13" />
+
+    <!-- 电池身：24×31 圆角矩形 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeAlpha="0.88"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.5"
+        android:pathData="M22.5,16.5L37.5,16.5A4.5,4.5 0 0 1 42,21L42,43A4.5,4.5 0 0 1 37.5,47.5L22.5,47.5A4.5,4.5 0 0 1 18,43L18,21A4.5,4.5 0 0 1 22.5,16.5Z" />
+</vector>

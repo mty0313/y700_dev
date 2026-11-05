@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 目标包原值是 10dp。这里只改字号，不改任何颜色引用 -->
+    <dimen name="status_bar_battery_text_size">18dp</dimen>
+
+    <!--
+      覆盖目标包的 style/TextAppearanceBattery（原值：textSize=@dimen 同上、
+      textColor=@color/status_bar_clock_color、fontFamily=sans-serif-medium）。
+
+      注意两点：
+      * textColor 无法写成 @color/status_bar_clock_color —— RRO 不能跨包引用目标包资源，
+        写死在链接期就会失败。这里的 #FFFFFFFF 与那个颜色在浅色下的实测值一致；
+        而且运行时代码会用 setTextColor() 覆盖它（见 BatteryMeterView.updateShowPercent），
+        所以它只是个兜底值，实际不决定观感。
+      * fontFamily 同理会被代码强置 BOLD 覆盖，保留原厂值只为不改变边缘路径。
+    -->
+    <style name="TextAppearanceBattery">
+        <item name="android:textSize">@dimen/status_bar_battery_text_size</item>
+        <item name="android:textColor">#FFFFFFFF</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+</resources>
