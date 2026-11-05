@@ -40,6 +40,14 @@ import java.util.List;
  *   - 采集（sysfs 温度/GPU 占用、BatteryManager、debug 落盘）全部在 Sampler 的后台线程，
  *     主线程只用 500ms 的 ticker 把 volatile 缓存刷进 TextView；
  *   - ticker 是唯一驱动，顺带做配置热重读（5s）、原生内容压制和自身存活自检（retire）。
+ *
+ * 交互（v0.4）：
+ *   - 单击某一图标组 → 只显示该组（cpu→cpu+ctemp，gpu→gpu+gtemp+gpupct），再点同一组展开全部；
+ *     单击动作要等 {@link #DOUBLE_GAP_MS} 才落地，用来和双击去歧义（这不是性能问题）；
+ *   - 双击 → 吸附到屏幕顶端：不可拖动、背景更小更透、字号与图标各小两号、贴顶两角改直角；
+ *     再双击还原到双击前的位置与样式；
+ *   - 吸附状态 / 收缩项 / 悬浮位置写在 Settings.System（见 {@link State}），新窗口 attach 时
+ *     {@link #restore} 还原，所以换游戏、重开助手都沿用上一次的形态。
  */
 final class Bar {
     private static final String TAG = MainHook.TAG;
@@ -132,6 +140,14 @@ final class Bar {
     private float tapDownX, tapDownY;
     private boolean tapMoved;
     private int touchSlop = -1;
+    /**
+     * 这一笔手势是否要吞掉（宿主收不到事件）。
+     *
+     * 在 ACTION_DOWN 时按当时的 pinned 定下来，手柄中途切了吸附也要保持一致 ——
+     * 否则会出现"宿主只收到 DOWN 没收到 UP"或"只收到 UP 没收到 DOWN"的半截手势，
+     * 它自己的 onlyShowType 逻辑可能被误触发、顺手把窗口改宽。
+     */
+    private boolean gestureSwallow;
 
     /** 只显示这一项（null = 全部）；单击图标切换，状态存在 {@link State#K_ONLY}。 */
     private String only;
@@ -144,7 +160,8 @@ final class Bar {
         public void run() {
             String id = pendingOnly;
             pendingOnly = null;
-            if (id == null || pinned) return;
+            // 这 300ms 里窗口可能已经关了/换了新 Bar：别在死掉的 View 树上 fill、也别写状态
+            if (id == null || pinned || CURRENT != Bar.this) return;
             // 再点同一组 = 展开全部（比较的是图标分组键，不是单个 id）
             boolean same = only != null && Icons.groupKey(only).equals(Icons.groupKey(id));
             selectOnly(same ? null : id);
@@ -345,6 +362,7 @@ final class Bar {
                 tapDownX = ev.getX();
                 tapDownY = ev.getY();
                 tapMoved = false;
+                gestureSwallow = pinned;          // 这一笔手势按开始时的状态决定吞不吞
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (!tapMoved) {
@@ -356,12 +374,19 @@ final class Bar {
             case MotionEvent.ACTION_UP: {
                 long now = ev.getEventTime();
                 boolean tap = !tapMoved && now - tapDownAt <= TAP_MAX_MS;
+                if (tap) {
+                    // 点击不交给宿主：它自己的 onTouchEvent 里还有一套 onlyShowType 逻辑，
+                    // 收到 UP 会切自己的形态并把窗口挪到它记的 LAST_X/LAST_Y（0.4.6 实测挪了 900px）。
+                    // 拖动不受影响 —— 有 MOVE 时 tap=false，整笔手势照常透传。
+                    gestureSwallow = true;
+                }
                 if (tap && lastTapAt != 0 && now - lastTapAt <= DOUBLE_GAP_MS) {
                     // 双击：取消待执行的单击，切吸附
                     lastTapAt = 0;
                     pendingOnly = null;
                     MAIN.removeCallbacks(applyPending);
                     togglePin();
+                    gestureSwallow = true;        // 抬手这一下也吞掉，别让宿主收到孤立 UP
                 } else {
                     lastTapAt = tap ? now : 0;
                     if (tap && !pinned) {
@@ -374,11 +399,14 @@ final class Bar {
             }
             case MotionEvent.ACTION_CANCEL:
                 lastTapAt = 0;
+                pendingOnly = null;
+                MAIN.removeCallbacks(applyPending);
+                gestureSwallow = false;
                 break;
             default:
                 break;
         }
-        return pinned;
+        return gestureSwallow;
     }
 
     /**
@@ -391,7 +419,6 @@ final class Bar {
         int[] loc = new int[2];
         for (Panel p : panels) {
             for (Cell c : p.cells) {
-                if (!(c.cell instanceof View)) continue;
                 c.cell.getLocationOnScreen(loc);
                 if (rx >= loc[0] && rx < loc[0] + c.cell.getWidth()
                         && ry >= loc[1] && ry < loc[1] + c.cell.getHeight()) {
@@ -453,11 +480,7 @@ final class Bar {
         // 吸附态字号与图标各小两号：换完尺寸整条重建一次，槽位宽度会跟着新字号重算
         textSp = pinned ? PIN_TEXT_SP : TEXT_SP;
         iconDp = pinned ? PIN_ICON_DP : ICON_DP;
-        for (Panel panel : panels) {
-            if (panel.pillBg) stylePill(panel.box);
-            fill(panel);
-        }
-        render();
+        rebuild();
         // 记下来，下次窗口重建（切游戏 / 重开助手）直接还原
         State.pinned(ctx, pinned);
         if (!pinned) State.pos(ctx, savedX, savedY);
@@ -501,14 +524,10 @@ final class Bar {
             lp.y = 0;
         } else if (pos != null) {
             pinned = false;
-            lp.x = Math.max(0, Math.min(pos[0], ctx.getResources().getDisplayMetrics().widthPixels - dp(40)));
+            lp.x = pos[0];              // 真正越界由 build 后的 clampIntoPanel 按实测宽度夹
             lp.y = pos[1];
         }
-        for (Panel panel : panels) {
-            if (panel.pillBg) stylePill(panel.box);
-            fill(panel);
-        }
-        render();
+        rebuild();
         try {
             if (self.isAttachedToWindow() && wm instanceof WindowManager) {
                 ((WindowManager) wm).updateViewLayout(self, lp);
@@ -527,10 +546,18 @@ final class Bar {
     private void selectOnly(String id) {
         only = id;
         State.only(ctx, id);
-        for (Panel panel : panels) fill(panel);
-        render();
+        rebuild();
         clampIntoPanel();
         Log.i(TAG, "only=" + (id == null ? "all" : id));
+    }
+
+    /** 重建所有面板的 View 树（字号/背景/项集合变化后必须走这里：槽位宽度是按画笔量的）。 */
+    private void rebuild() {
+        for (Panel panel : panels) {
+            if (panel.pillBg) stylePill(panel.box);
+            fill(panel);
+        }
+        render();
     }
 
     /**
@@ -540,7 +567,7 @@ final class Bar {
     private void clampIntoPanel() {
         if (ownerView == null) return;
         MAIN.postDelayed(() -> {
-            if (pinned || ownerView == null) return;
+            if (pinned || ownerView == null || CURRENT != Bar.this) return;
             Object p = Refl.get(ownerView, "params");
             Object wm = Refl.get(ownerView, "windowManager");
             if (!(p instanceof WindowManager.LayoutParams) || !(wm instanceof WindowManager)) return;
@@ -672,6 +699,12 @@ final class Bar {
                 default:
                     return "--";
             }
+            // 电量例外：宿主文本受系统设置“显示电量百分比”控制，关掉后可能永远空着、
+            // 甚至冻结在旧值；自己的 sticky 数值每秒刷新，所以**自己优先**，宿主只作兜底
+            if (Items.BATT.equals(id)) {
+                String level = Power.levelText();
+                if (!"--".equals(level)) return level;
+            }
             View v = (View) Refl.get(self, field);
             if (v instanceof TextView) {
                 CharSequence cs = ((TextView) v).getText();
@@ -715,6 +748,8 @@ final class Bar {
         public String value(String id, boolean leftSide) {
             String own = ownText(id);
             if (own != null) return own;
+            // 灵动岛没有电量控件，用同一份自采数据兜底（该分支在本 ROM 从未触发，保持语义一致）
+            if (Items.BATT.equals(id)) return Power.levelText();
             String cap;
             switch (id) {
                 case Items.FPS:
@@ -766,7 +801,7 @@ final class Bar {
                             only = null;
                             State.only(ctx, null);
                         }
-                        for (Panel p : panels) fill(p);
+                        rebuild();
                         clampIntoPanel();
                         Log.i(TAG, "items changed -> " + items);
                     }

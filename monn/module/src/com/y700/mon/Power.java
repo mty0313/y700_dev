@@ -65,6 +65,15 @@ final class Power {
     private static long lastAt;
     /** 只由采样线程写，主线程读。 */
     private static volatile String lastText = "--";
+    /**
+     * 电量百分比（"100" / "87"），同样只由采样线程写、主线程读。
+     *
+     * 为什么自己算：宿主的 batteryValueView 只在系统设置 `status_bar_show_battery_percent`
+     * 打开时才 setText（反编译 showBatteryBg 确认，那个分支整体被开关包着），
+     * 开关关掉后宿主重启一次就永远是空串，条子上只能显示 "--"（2026-11-06 实测）。
+     * 这里直接从 sticky ACTION_BATTERY_CHANGED 取 EXTRA_LEVEL/EXTRA_SCALE，与那个开关无关。
+     */
+    private static volatile String levelText = "--";
     private static String usedSource = "?";
     private static boolean firstLog = true;
 
@@ -88,11 +97,19 @@ final class Power {
         if (lastAt != 0 && now - lastAt < SAMPLE_MS) return;
         lastAt = now;
 
+        Intent sticky = null;
+        try {
+            sticky = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        } catch (Throwable t) {
+            Log.w(TAG, "battery sticky failed", t);
+        }
+        updateLevel(sticky);              // 电量百分比单独一步，和功耗计算解耦
+
         String text;
         String diag;
         try {
             StringBuilder sb = new StringBuilder();
-            text = compute(ctx, sb, now);
+            text = compute(ctx, sticky, sb, now);
             diag = sb.toString();
         } catch (Throwable t) {
             Log.w(TAG, "power sample failed", t);
@@ -103,12 +120,29 @@ final class Power {
         maybeDump(ctx, diag, text);
     }
 
+    /**
+     * 从 sticky ACTION_BATTERY_CHANGED 取百分比，只写 {@link #levelText}。
+     * 单独一个方法是为了让 compute() 保持"只算功耗文本"的语义（0.4.6 拆分）。
+     */
+    private static void updateLevel(Intent sticky) {
+        if (sticky == null) return;
+        int level = sticky.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        int scale = sticky.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+        if (level < 0 || scale <= 0) return;
+        levelText = String.valueOf(Math.min(100, level * 100 / scale));
+    }
+
     /** 最近一次采样出来的文本（形如 "8.4W"）；没采过就是 "--"。纯缓存读，任意线程可用。 */
     static String text() {
         return lastText;
     }
 
-    private static String compute(Context ctx, StringBuilder diag, long now) {
+    /** 最近一次读到的电量百分比（不含 %，与宿主同格式）；读不到是 "--"。 */
+    static String levelText() {
+        return levelText;
+    }
+
+    private static String compute(Context ctx, Intent sticky, StringBuilder diag, long now) {
         int ua = Integer.MIN_VALUE;
         int mv = 0;
         int counter = Integer.MIN_VALUE;
@@ -120,7 +154,6 @@ final class Power {
                 ua = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
                 counter = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
             }
-            Intent sticky = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             if (sticky != null) {
                 mv = sticky.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
                 status = sticky.getIntExtra(BatteryManager.EXTRA_STATUS, -1);

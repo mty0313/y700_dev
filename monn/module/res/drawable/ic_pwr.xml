@@ -3,9 +3,14 @@
     android:height="20dp"
     android:viewportWidth="60"
     android:viewportHeight="60">
-    <!-- 闪电：电池功耗（0.2.8 去掉 30% 黑圆底，只留字形） -->
+    <!--
+      闪电：电池功耗（0.2.8 去掉 30% 黑圆底，只留字形）。
+      0.4.8：整体按中心 (30,30) 放大 1.25 倍（原来 22×34，现在 27.5×42.5），
+      因为细长形状在大约 47px 的实际渲染尺寸下比芯片/显卡/电池都"显小"。
+      顶点顺序没变，只是坐标等比放大。
+    -->
     <path
         android:fillAlpha="0.88"
         android:fillColor="#FFFFFF"
-        android:pathData="M33,13L19,33L28,33L26,47L41,26L31,26Z" />
+        android:pathData="M33.75,8.75L16.25,33.75L27.5,33.75L25,51.25L43.75,25L31.25,25Z" />
 </vector>

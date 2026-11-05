@@ -52,10 +52,10 @@ final class MonHooks {
     }
 
     /**
-     * 触摸：双击吸附/取消吸附的唯一入口。
+     * 触摸：单击（收缩到某一组）与双击（吸附/取消吸附）都从这里进。
      *
-     * 悬浮态返回 false，让宿主的拖动照常走；吸附态返回 true 把整段手势吞掉，
-     * 宿主永远收不到 ACTION_DOWN，也就拖不动窗口。
+     * 是否吞掉事件由 `Bar.onTouch` 按"这一笔手势开始时的状态"决定：
+     * 悬浮态一般不吞，宿主的拖动照常走；吸附态整段吞掉，宿主收不到 ACTION_DOWN，也就拖不动窗口。
      */
     private static void hookTouch(XposedModule m, ClassLoader cl) {
         try {
@@ -63,11 +63,12 @@ final class MonHooks {
             Method touch = c.getDeclaredMethod("onTouchEvent", MotionEvent.class);
             m.hook(touch).setId("y700mon:touch").intercept(chain -> {
                 Object self = chain.getThisObject();
-                Object arg = chain.getArg(0);
+                Object arg = null;
                 try {
+                    arg = chain.getArg(0);
                     if (self instanceof View && arg instanceof MotionEvent
                             && Bar.handleTouch((View) self, (MotionEvent) arg)) {
-                        return true;                    // 吸附态：吞掉事件，窗口不可拖
+                        return true;                    // 这一笔手势归我们，宿主收不到
                     }
                 } catch (Throwable t) {
                     m.log(Log.ERROR, TAG, "touch hook failed", t);
