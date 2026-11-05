@@ -1,6 +1,7 @@
 package com.y700.mon;
 
 import android.util.Log;
+import android.view.MotionEvent;
 import android.view.View;
 
 import java.lang.reflect.Method;
@@ -23,6 +24,7 @@ final class MonHooks {
 
     static void install(XposedModule m, ClassLoader cl) {
         hookHwInfo(m, cl);
+        hookTouch(m, cl);
         hookIsland(m, cl);
     }
 
@@ -46,6 +48,35 @@ final class MonHooks {
             m.log(Log.INFO, TAG, "hooked FloatingHwInfoView.onAttachedToWindow");
         } catch (Throwable t) {
             m.log(Log.ERROR, TAG, "hook FloatingHwInfoView failed", t);
+        }
+    }
+
+    /**
+     * 触摸：双击吸附/取消吸附的唯一入口。
+     *
+     * 悬浮态返回 false，让宿主的拖动照常走；吸附态返回 true 把整段手势吞掉，
+     * 宿主永远收不到 ACTION_DOWN，也就拖不动窗口。
+     */
+    private static void hookTouch(XposedModule m, ClassLoader cl) {
+        try {
+            Class<?> c = Class.forName(CLS_HW_INFO_VIEW, false, cl);
+            Method touch = c.getDeclaredMethod("onTouchEvent", MotionEvent.class);
+            m.hook(touch).setId("y700mon:touch").intercept(chain -> {
+                try {
+                    Object self = chain.getThisObject();
+                    Object arg = chain.getArg(0);
+                    if (self instanceof View && arg instanceof MotionEvent
+                            && Bar.handleTouch((View) self, (MotionEvent) arg)) {
+                        return true;                    // 吸附态：吞掉事件，窗口不可拖
+                    }
+                } catch (Throwable t) {
+                    m.log(Log.ERROR, TAG, "touch hook failed", t);
+                }
+                return chain.proceed();
+            });
+            m.log(Log.INFO, TAG, "hooked FloatingHwInfoView.onTouchEvent");
+        } catch (Throwable t) {
+            m.log(Log.ERROR, TAG, "hook FloatingHwInfoView.onTouchEvent failed", t);
         }
     }
 

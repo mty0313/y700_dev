@@ -11,7 +11,9 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.ImageView;
@@ -66,6 +68,26 @@ final class Bar {
     /** pill 上下内边距与最小高度（36dp 是 13sp 时代的尺寸，12sp 收到 30dp）。 */
     private static final int PAD_V_DP = 4;
     private static final int MIN_H_DP = 30;
+
+    /**
+     * 双击吸附态的另一套视觉：背景更透（0x99 → 0x66）、字号与图标各小两号、
+     * 内边距与最小高一起收，让常驻顶端的条子尽量不挡画面。
+     * 数值都集中在这里，改观感只动这几行。
+     */
+    private static final int PIN_BG_ALPHA = 0x66;
+    /** 吸附态字号/图标：12sp→10sp、20dp→16dp（各小两号）。 */
+    private static final int PIN_TEXT_SP = 10;
+    private static final int PIN_ICON_DP = 16;
+    /** 吸附态圆角只留下面两个：TOP 贴屏幕边缘，上面两个角是直角。 */
+    private static final int PIN_RADIUS_DP = 12;
+    private static final int PIN_PAD_H_DP = 5;
+    private static final int PIN_PAD_V_DP = 1;
+    private static final int PIN_MIN_H_DP = 22;
+
+    /** 双击判定：单拍最长按压 300ms、位移不超过系统 touch slop、两拍间隔不超过 500ms。 */
+    private static final long TAP_MAX_MS = 300L;
+    private static final long DOUBLE_GAP_MS = 500L;
+
     /** 布局诊断（`y700_mon_probe=1`）最多打几拍，见 dumpLayoutIfProbe。 */
     private static final int LAYOUT_DUMPS = 8;
 
@@ -86,10 +108,24 @@ final class Bar {
 
     private List<String> items = new ArrayList<>();
     private long lastCfgAt;
-    /** {@link #TEXT_SP} 粗体的测量 Paint（算槽位宽度用），只建一次。 */
+    /** 当前生效的字号/图标边长（悬浮态 = TEXT_SP/ICON_DP，吸附态 = PIN_*）。 */
+    private int textSp = TEXT_SP;
+    private int iconDp = ICON_DP;
+    /** 按 {@link #textSp} 缓存的测量 Paint（算槽位宽度用），字号变化时重建。 */
     private Paint textPaint;
+    private int textPaintSp = -1;
     /** 诊断用：已打印过几次布局（见 dumpLayoutIfProbe）。 */
     private int layoutDumps;
+
+    /** true = 已双击吸附到屏幕顶端（窗口不可拖动、背景更透更小）。 */
+    private boolean pinned;
+    /** 吸附前的窗口参数，取消吸附时原样还回去。 */
+    private int savedGravity, savedX, savedY, savedW, savedH;
+    /** 双击识别用。 */
+    private long tapDownAt, lastTapAt;
+    private float tapDownX, tapDownY;
+    private boolean tapMoved;
+    private int touchSlop = -1;
 
     private Bar(Context ctx, Source source, Object owner, List<String> items) {
         this.ctx = ctx;
@@ -103,13 +139,15 @@ final class Bar {
         final ViewGroup parent;
         final LinearLayout box;
         final boolean grid;      // true = 两列网格（灵动岛左窗），false = 单行 pill
+        final boolean pillBg;    // true = 有胶囊背景（hw 路径），吸附态要换参数的就是它
         /** 这个面板上的所有读数格，render() 直接平铺遍历，不再靠 View 树 + tag 反推。 */
         final List<Cell> cells = new ArrayList<>();
 
-        Panel(ViewGroup parent, LinearLayout box, boolean grid) {
+        Panel(ViewGroup parent, LinearLayout box, boolean grid, boolean pillBg) {
             this.parent = parent;
             this.box = box;
             this.grid = grid;
+            this.pillBg = pillBg;
         }
     }
 
@@ -204,16 +242,9 @@ final class Bar {
             box.setGravity(grid ? Gravity.TOP | Gravity.CENTER_HORIZONTAL : Gravity.CENTER_VERTICAL);
             if (pillBg) {
                 // 原生底在 floating_hw_root 上（shape_floating_hw_bg: #99151515 / 19dp 圆角 / 56dp 高），
-                // 被一起 GONE 了，这里按同样参数补一层
-                GradientDrawable bg = new GradientDrawable();
-                bg.setColor(0x99151515);
-                bg.setCornerRadius(dp(19));
-                box.setBackground(bg);
-                // 56dp 是宿主的原高度。16:2x 压到 36dp，23:45 跟着 12sp 再收到 30dp
-                // （12sp 行高 ≈14.2dp + 上下各 4dp 内边距）；19dp 圆角 > 半高 15dp，
-                // 所以仍是胶囊形，跟原版是同一套观感。
-                box.setMinimumHeight(dp(MIN_H_DP));
-                box.setPadding(dp(PAD_H_DP), dp(PAD_V_DP), dp(PAD_H_DP), dp(PAD_V_DP));
+                // 被一起 GONE 了，这里按同样观感补一层；具体色值/圆角/内边距由 stylePill 按
+                // 悬浮态与吸附态两套参数给。
+                stylePill(box);
             } else {
                 int pad = dp(2);
                 box.setPadding(pad, pad, pad, pad);
@@ -229,7 +260,7 @@ final class Bar {
             lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
             box.setLayoutParams(lp);
 
-            Panel panel = new Panel(parent, box, grid);
+            Panel panel = new Panel(parent, box, grid, pillBg);
             panels.add(panel);
             fill(panel);
             hideNative(panel);
@@ -264,6 +295,150 @@ final class Bar {
         } catch (Throwable t) {
             Log.w(TAG, "resizeOwner failed", t);
         }
+    }
+
+    // ---------------------------------------------------------------- 双击吸附
+
+    /**
+     * 宿主 onTouchEvent 的观察者（由 {@link MonHooks} 在 proceed 之前调用）。
+     *
+     * 悬浮态：只观察、不拦截（返回 false，宿主继续处理拖动）；
+     * 吸附态：整段手势吞掉（返回 true），宿主收不到事件 → 窗口拖不动，
+     * 唯一出口就是再双击一次。
+     */
+    static boolean handleTouch(View self, MotionEvent ev) {
+        Bar bar = CURRENT;
+        if (bar == null || bar.owner != self) return false;
+        return bar.onTouch(ev);
+    }
+
+    private boolean onTouch(MotionEvent ev) {
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                tapDownAt = ev.getEventTime();
+                tapDownX = ev.getX();
+                tapDownY = ev.getY();
+                tapMoved = false;
+                break;
+            case MotionEvent.ACTION_MOVE:
+                if (!tapMoved) {
+                    float dx = Math.abs(ev.getX() - tapDownX);
+                    float dy = Math.abs(ev.getY() - tapDownY);
+                    if (dx > slop() || dy > slop()) tapMoved = true;
+                }
+                break;
+            case MotionEvent.ACTION_UP: {
+                long now = ev.getEventTime();
+                boolean tap = !tapMoved && now - tapDownAt <= TAP_MAX_MS;
+                if (tap && lastTapAt != 0 && now - lastTapAt <= DOUBLE_GAP_MS) {
+                    lastTapAt = 0;
+                    togglePin();
+                } else {
+                    lastTapAt = tap ? now : 0;
+                }
+                break;
+            }
+            case MotionEvent.ACTION_CANCEL:
+                lastTapAt = 0;
+                break;
+            default:
+                break;
+        }
+        return pinned;
+    }
+
+    private int slop() {
+        if (touchSlop < 0) {
+            ViewConfiguration vc = ViewConfiguration.get(ctx);
+            touchSlop = vc != null ? vc.getScaledTouchSlop() : dp(8);
+        }
+        return touchSlop;
+    }
+
+    /**
+     * 双击切换：吸附到屏幕顶端（TOP|CENTER_HORIZONTAL，x/y 归零）↔ 还原成可拖动悬浮条。
+     * 吸附时记下原参数，取消时原样还回去，所以"再双击"一定回到双击前的位置。
+     */
+    private void togglePin() {
+        if (ownerView == null) return;
+        Object p = Refl.get(ownerView, "params");
+        Object wm = Refl.get(ownerView, "windowManager");
+        if (!(p instanceof WindowManager.LayoutParams) || !(wm instanceof WindowManager)) return;
+        WindowManager.LayoutParams lp = (WindowManager.LayoutParams) p;
+        WindowManager w = (WindowManager) wm;
+
+        if (!pinned) {
+            savedGravity = lp.gravity;
+            savedX = lp.x;
+            savedY = lp.y;
+            savedW = lp.width;
+            savedH = lp.height;
+            pinned = true;
+            lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            lp.x = 0;
+            lp.y = 0;
+        } else {
+            pinned = false;
+            lp.gravity = savedGravity;
+            lp.x = savedX;
+            lp.y = savedY;
+            lp.width = savedW;
+            lp.height = savedH;
+        }
+        // 吸附态字号与图标各小两号：换完尺寸整条重建一次，槽位宽度会跟着新字号重算
+        textSp = pinned ? PIN_TEXT_SP : TEXT_SP;
+        iconDp = pinned ? PIN_ICON_DP : ICON_DP;
+        for (Panel panel : panels) {
+            if (panel.pillBg) stylePill(panel.box);
+            fill(panel);
+        }
+        render();
+        try {
+            if (ownerView.isAttachedToWindow()) w.updateViewLayout(ownerView, lp);
+        } catch (Throwable t) {
+            Log.w(TAG, "pin update failed", t);
+        }
+        Log.i(TAG, (pinned ? "pinned" : "unpinned") + " x=" + lp.x + " y=" + lp.y
+                + " gravity=" + lp.gravity);
+    }
+
+    /** 吸附态下宿主可能自己改窗口位置（切横竖屏、切游戏），每拍校正回顶端居中。 */
+    private void keepPinned() {
+        Object p = Refl.get(ownerView, "params");
+        Object wm = Refl.get(ownerView, "windowManager");
+        if (!(p instanceof WindowManager.LayoutParams) || !(wm instanceof WindowManager)) return;
+        WindowManager.LayoutParams lp = (WindowManager.LayoutParams) p;
+        int want = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        if (lp.gravity == want && lp.x == 0 && lp.y == 0) return;
+        lp.gravity = want;
+        lp.x = 0;
+        lp.y = 0;
+        try {
+            if (ownerView.isAttachedToWindow()) ((WindowManager) wm).updateViewLayout(ownerView, lp);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 胶囊背景：悬浮态与吸附态两套参数，改观感只动 {@link #PIN_*} 与上面的常量。
+     *
+     * 吸附态贴屏幕顶端，所以**上边两角是直角**、只留下面两个圆角
+     * （GradientDrawable.setCornerRadii 的顺序：左上、右上、右下、左下，每个角一对 x/y）。
+     */
+    private void stylePill(LinearLayout box) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(pinned ? PIN_BG_ALPHA << 24 | 0x151515 : 0x99151515);
+        if (pinned) {
+            float r = dp(PIN_RADIUS_DP);
+            bg.setCornerRadii(new float[]{0, 0, 0, 0, r, r, r, r});
+        } else {
+            bg.setCornerRadius(dp(19));
+        }
+        box.setBackground(bg);
+        box.setMinimumHeight(dp(pinned ? PIN_MIN_H_DP : MIN_H_DP));
+        int ph = dp(pinned ? PIN_PAD_H_DP : PAD_H_DP);
+        int pv = dp(pinned ? PIN_PAD_V_DP : PAD_V_DP);
+        box.setPadding(ph, pv, ph, pv);
     }
 
     // ---------------------------------------------------------------- 数据
@@ -396,6 +571,7 @@ final class Bar {
                         Log.i(TAG, "items changed -> " + items);
                     }
                 }
+                if (pinned) keepPinned();
                 for (Panel p : panels) hideNative(p);
                 render();
             } catch (Throwable t) {
@@ -563,18 +739,18 @@ final class Bar {
             iv.setImageDrawable(icon);
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             LinearLayout.LayoutParams ilp =
-                    new LinearLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP));
+                    new LinearLayout.LayoutParams(dp(iconDp), dp(iconDp));
             ilp.gravity = Gravity.CENTER_VERTICAL;
             ilp.rightMargin = dp(ICON_GAP_DP);
             cell.addView(iv, ilp);
-            iconW = dp(ICON_DP) + dp(ICON_GAP_DP);
+            iconW = dp(iconDp) + dp(ICON_GAP_DP);
         }
 
         for (int i = 0; i < ids.size(); i++) {
             String id = ids.get(i);
             TextView value = new TextView(ctx);
             value.setTextColor(0xFFFFFFFF);
-            value.setTextSize(TypedValue.COMPLEX_UNIT_SP, TEXT_SP);
+            value.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp);
             value.setTypeface(Typeface.DEFAULT_BOLD);
             // 槽内左对齐：读数短的时候留白落在右边，数字起点不动
             value.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -624,14 +800,18 @@ final class Bar {
         return (int) Math.ceil(textPaint().measureText(sampleText(id))) + dp(1);
     }
 
-    /** {@link #TEXT_SP} 粗体的测量 Paint，只建一次（每次 fill 都 new TextView 太浪费）。 */
+    /**
+     * {@link #textSp} 粗体的测量 Paint。按字号缓存：悬浮态与吸附态字不同，
+     * 切换时重建一次，之后每次 fill 复用（不必每格 new TextView）。
+     */
     private Paint textPaint() {
-        if (textPaint == null) {
+        if (textPaint == null || textPaintSp != textSp) {
             TextView probe = new TextView(ctx);
             probe.setIncludeFontPadding(false);
             probe.setTypeface(Typeface.DEFAULT_BOLD);
-            probe.setTextSize(TypedValue.COMPLEX_UNIT_SP, TEXT_SP);
+            probe.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp);
             textPaint = probe.getPaint();
+            textPaintSp = textSp;
         }
         return textPaint;
     }
