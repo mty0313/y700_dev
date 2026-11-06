@@ -89,7 +89,7 @@ binder.so  scene-daemon  toolkit/  measure.sh  rate.sh  rate2.sh  input_devices
 | `gamehelperHomeButton/` | Vector 模块：游戏助手面板第 0 位加「回桌面」按钮（hook `FeatureListAdapter.submit` + 注入 HOME） | `gamehelperHomeButton/README.md`、`REVIEW.md` |
 | `topMon/` | 普通 App：顶部监控横条（`com.y700.scc` 4.1）—— **2026-11-06 核查：设备上已不在，监控条现由 `monn` 接管**，留作源码与设计参考 | `topMon/review.md` |
 | `battAnalysis/` | batterystats 耗电分析脚本与报告 | `battAnalysis/调查报告.md` |
-| `rootProcedure/` | Root 实操、dump/工具、状态栏电池方案等历史资料 | `rootProcedure/Y700五代_Root实操_完成版.md` |
+| `rootProcedure/` | Root 实操、dump/工具、**状态栏电池 RRO（现役 v3.3，构建脚本在 `.build/`）** 等资料 | `rootProcedure/状态栏电池数字_可行性与方案.md` |
 
 注：`rootProcedure/tools/qdl/` 是 vendored 的 QDL 仓库，其自带的 `AGENTS.md` 属于上游文件，不适用本工作区纪律，保留原样。
 

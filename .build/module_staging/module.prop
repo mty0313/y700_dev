@@ -1,6 +1,0 @@
-id=batttext
-name=状态栏纯数字电量
-version=v1.7 (static, 18dp)
-versionCode=8
-author=buddy
-description=RRO 覆盖 com.android.systemui：百分比开启时隐藏电池图标，只显示 18dp 电量数字；关闭「在状态栏显示电量百分比」后恢复系统原样图标。isStatic=true，刷入重启一次即自动生效。禁用或删除本模块并重启即完全恢复。
