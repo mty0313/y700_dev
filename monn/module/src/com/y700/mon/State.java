@@ -13,6 +13,7 @@ import android.provider.Settings;
  *   y700_mon_pin    "1"/"0"    是否吸附在屏幕顶端
  *   y700_mon_only   项 id / "" 悬浮态下只显示的那一项（空 = 全部）
  *   y700_mon_pos    "x,y"      悬浮条上次的窗口内缩量（配合宿主 TOP|END 的 gravity）
+ *   y700_mon_island "1"/"0"    是否接管灵动岛（游戏视野形态）；默认 0 = 保留官方样式
  *
  * 写入都是「用户操作后」的一次性写，不轮询；读不到/写失败一律吞掉（宿主崩不起）。
  */
@@ -20,6 +21,7 @@ final class State {
     static final String K_PIN = "y700_mon_pin";
     static final String K_ONLY = "y700_mon_only";
     static final String K_POS = "y700_mon_pos";
+    static final String K_ISLAND = "y700_mon_island";
 
     private State() {
     }
@@ -59,6 +61,21 @@ final class State {
 
     static void pos(Context ctx, int x, int y) {
         put(ctx, K_POS, x + "," + y);
+    }
+
+    /**
+     * 是否接管灵动岛（游戏助手「游戏视野」会创建 IslandWindow）。
+     *
+     * 默认 **不接管**：那条是宿主自己的灵动岛形态，官方排版与它的数据绑定是一体的，
+     * 我们按 FloatingHwInfoView 的思路硬接管只会得到一排 `--`（v0.4.8 实测，
+     * 见 NOTES §20）。想试自定义形态时再显式打开：
+     *
+     *   adb shell settings put system y700_mon_island 1
+     *
+     * 改完要 am force-stop com.zui.game.service，开关只在接管那一刻读一次。
+     */
+    static boolean islandTakeover(Context ctx) {
+        return "1".equals(get(ctx, K_ISLAND));
     }
 
     private static String get(Context ctx, String key) {

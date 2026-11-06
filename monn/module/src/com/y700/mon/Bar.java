@@ -31,7 +31,10 @@ import java.util.List;
  *   内部 floating_hw_root（ConstraintLayout）里放 CPU/GPU/帧率/温度/时间/电量，
  *   点击切换 onlyShowType（0=全量，1=cpu，2=gpu，3=fps，4=温度），拖动改 WindowManager params.x/y。
  *
- * 兼容目标：com.zui.game.service.ui.island.IslandWindow（灵动岛，横屏左侧 2×2 面板 / 竖屏顶部横条）
+ * 兼容目标：com.zui.game.service.ui.island.IslandWindow（游戏助手「游戏视野」的灵动岛形态）
+ *   注意：这条分支**默认不接管**，必须显式 `settings put system y700_mon_island 1` 才生效。
+ *   它和 FloatingHwInfoView 不是同一种东西（数据绑定与排版都是宿主自己的），
+ *   硬接管只会得到一排 `--`，详见 NOTES.md §20。
  *
  * 接管手法一致：把宿主原生内容整体 GONE，往同一个父容器里挂自己的 LinearLayout，
  * 值从宿主已经算好的 TextView 里轮询（宿主的数据源不用自己重写）。
@@ -236,7 +239,14 @@ final class Bar {
         MAIN.post(bar.ticker);
     }
 
-    /** IslandWindow.showLeft / showLandscape / updateView 之后调用。 */
+    /**
+     * IslandWindow.showLeft / showLandscape / updateView 之后调用。
+     *
+     * 默认**不接管**（`y700_mon_island` 未设为 1 时直接返回）：这个窗口不是「监控条」的
+     * 另一种皮肤，而是游戏助手「游戏视野」自带的灵动岛形态，数据绑定、尺寸、排版都是它
+     * 自己的。照 FloatingHwInfoView 的思路硬接管，只会把原生内容 GONE 掉、换成一排
+     * `--`（v0.4.8 现场，NOTES §20），比官方样式差得多。
+     */
     static void takeoverIsland(final Object win) {
         if (win == null) return;
         if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -249,6 +259,13 @@ final class Bar {
         }
         Context ctx = (Context) Refl.get(win, "context");
         if (ctx == null) return;
+        if (!State.islandTakeover(ctx)) {
+            // 上一次会话接管过、这次关掉了：把旧 bar 收掉。
+            // island 的 owner 不是 View，没有 isAttachedToWindow 自检，不收会一直空转。
+            Bar old = CURRENT;
+            if (old != null && old.ownerView == null) old.retire();
+            return;
+        }
         Bar bar = new Bar(ctx, new IslandSource(win), win, Items.read(ctx));
         View top = (View) Refl.get(win, "landscapeRootView");
         View left = (View) Refl.get(win, "leftRoot");
