@@ -61,14 +61,16 @@ final class Bar {
      * 读数字号（sp）。槽位宽度（slotWidthPx）和 ensureFits 都从同一支 Paint 推出来，
      * 所以改字号时格子宽度自动跟着变，不会出现「字小了格子没缩」。
      * 2026-11-05 23:45：13 → 12（紧凑化）。
+     * 2026-11-06 22:06：12 → 14（悬浮态放大一档，吸附态不受影响，见 PIN_TEXT_SP）。
      */
-    private static final int TEXT_SP = 12;
+    private static final int TEXT_SP = 14;
     /**
      * 图标边长与它到读数的间距。宿主原版 20dp，16:37 放大到 22dp，
      * 23:45 紧凑化回到 20dp（描边风格与色值不变）。图标本身是 20dp 的 vector，
      * 字形只占中间 ~16dp，留 1dp 间距视觉上仍有 3dp 左右，所以 0.2.3 收到 1dp。
+     * 2026-11-06 22:06：20 → 23，跟着 14sp 一起放大，避免字大了图标显小。
      */
-    private static final int ICON_DP = 20;
+    private static final int ICON_DP = 23;
     private static final int ICON_GAP_DP = 1;
     /** 同一图标后多个读数之间的间距。0.2.3：4 → 3（槽位本身已留白，不需要大间距）。 */
     private static final int VALUE_GAP_DP = 3;
@@ -76,9 +78,13 @@ final class Bar {
     private static final int GROUP_GAP_DP = 2;
     /** pill 左右内边距。0.2.3：11 → 10。 */
     private static final int PAD_H_DP = 10;
-    /** pill 上下内边距与最小高度（36dp 是 13sp 时代的尺寸，12sp 收到 30dp）。 */
-    private static final int PAD_V_DP = 4;
-    private static final int MIN_H_DP = 30;
+    /** pill 上下内边距（2026-11-06：4 → 5，跟着 14sp 一起放大）。 */
+    private static final int PAD_V_DP = 5;
+    /**
+     * 悬浮态最小高：30dp（12sp/20dp 图标）→ 38dp（14sp/23dp 图标）。
+     * 内容实际高约 33dp，留 5dp 余量，上下才显得「加高」而不只是字变大。
+     */
+    private static final int MIN_H_DP = 38;
 
     /**
      * 双击吸附态的另一套视觉：背景更透（0x99 → 0x66）、字号与图标各小两号、
@@ -86,7 +92,7 @@ final class Bar {
      * 数值都集中在这里，改观感只动这几行。
      */
     private static final int PIN_BG_ALPHA = 0x66;
-    /** 吸附态字号/图标：12sp→10sp、20dp→16dp（各小两号）。 */
+    /** 吸附态字号/图标：比悬浮态（14sp/23dp）各小两档，10sp/16dp。 */
     private static final int PIN_TEXT_SP = 10;
     private static final int PIN_ICON_DP = 16;
     /** 吸附态圆角只留下面两个：TOP 贴屏幕边缘，上面两个角是直角。 */
@@ -138,6 +144,8 @@ final class Bar {
     private boolean pinned;
     /** 吸附前的窗口参数，取消吸附时原样还回去。 */
     private int savedGravity, savedX, savedY, savedW, savedH;
+    /** 已经写给宿主 hwWidth 的值（-1 = 还没写过），避免每次布局都重复反射写。 */
+    private int hostHwWidth = -1;
     /** 双击识别用。 */
     private long tapDownAt, lastTapAt;
     private float tapDownX, tapDownY;
@@ -324,6 +332,8 @@ final class Bar {
             panels.add(panel);
             fill(panel);
             hideNative(panel);
+            // 条子宽度一变就同步给宿主的 hwWidth（它的拖动夹取用这个字段，且永不更新）
+            box.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> syncHostWidth(r - l));
             Log.i(TAG, "attach grid=" + grid + " parent=" + parent.getClass().getName());
         } catch (Throwable t) {
             Log.e(TAG, "attach failed", t);
@@ -575,6 +585,24 @@ final class Bar {
             fill(panel);
         }
         render();
+    }
+
+    /**
+     * 把条子的实际宽度同步给宿主的 `hwWidth`。
+     *
+     * 宿主的 `onTouchEvent` 在 ACTION_MOVE 里用 `screenW - hwWidth` 夹窗口左边，而 `hwWidth`
+     * 是构造时从 dimen 资源（404dp）读死的、之后永不更新。我们换掉原生布局后：
+     *   - 收缩成 220px 的单项条时，它仍按 944px 算 → 左边还剩 724px 就拖不动了；
+     *   - 完整条 1495px 时，按 944px 算又允许左边缘拖出屏幕 550px。
+     * 所以每当我们自己的宽度变了（重建/收缩/展开/吸附切换）就写回一次，让宿主用真宽度夹取。
+     *
+     * 只写这一个字段：`onlyShowType`、`params` 等宿主在别处还有读者，不能碰。
+     */
+    private void syncHostWidth(int w) {
+        if (ownerView == null || w <= 0 || w == hostHwWidth) return;   // island 分支没有这个字段
+        if (!Refl.setInt(ownerView, "hwWidth", w)) return;
+        hostHwWidth = w;
+        Log.i(TAG, "hwWidth -> " + w);
     }
 
     /**
