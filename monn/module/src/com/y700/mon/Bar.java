@@ -26,18 +26,16 @@ import java.util.List;
 /**
  * 接管游戏助手的监控条 UI。
  *
- * 主目标：com.zui.game.service.ui.hw.FloatingHwInfoView
+ * 目标：com.zui.game.service.ui.hw.FloatingHwInfoView
  *   extends LinearLayout，inflate(R.layout.floating_hw_info, this)；
  *   内部 floating_hw_root（ConstraintLayout）里放 CPU/GPU/帧率/温度/时间/电量，
  *   点击切换 onlyShowType（0=全量，1=cpu，2=gpu，3=fps，4=温度），拖动改 WindowManager params.x/y。
  *
- * 兼容目标：com.zui.game.service.ui.island.IslandWindow（游戏助手「游戏视野」的灵动岛形态）
- *   注意：这条分支**默认不接管**，必须显式 `settings put system y700_mon_island 1` 才生效。
- *   它和 FloatingHwInfoView 不是同一种东西（数据绑定与排版都是宿主自己的），
- *   硬接管只会得到一排 `--`，详见 NOTES.md §20。
- *
- * 接管手法一致：把宿主原生内容整体 GONE，往同一个父容器里挂自己的 LinearLayout，
+ * 接管手法：把宿主原生内容整体 GONE，往同一个父容器里挂自己的 LinearLayout，
  * 值从宿主已经算好的 TextView 里轮询（宿主的数据源不用自己重写）。
+ *
+ * 曾经还有一条 IslandWindow（游戏助手「游戏视野」的灵动岛形态）分支，已整体删除：
+ * 那个窗口的数据绑定与排版都是宿主自己的，硬接管只会得到一排 `--`（NOTES §20）。
  *
  * 线程模型（v0.2）：
  *   - 采集（sysfs 温度/GPU 占用、BatteryManager、debug 落盘）全部在 Sampler 的后台线程，
@@ -127,16 +125,10 @@ final class Bar {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static Bar CURRENT;
 
-    /** 取一个监控项的显示文本。leftSide 仅灵动岛用（左窗读 left* 字段）。 */
-    interface Source {
-        String value(String id, boolean leftSide);
-    }
-
     private final Context ctx;
-    private final Source source;
-    private final Object owner;          // FloatingHwInfoView 或 IslandWindow
-    /** 存活自检用：hw 路径是 FloatingHwInfoView 自己；island 的 owner 不是 View，为 null（见 ticker）。 */
-    private final View ownerView;
+    /** 取值口：宿主已格式化好的 TextView + 自采项，见 {@link HwSource}。 */
+    private final HwSource src;
+    private final View ownerView;       // FloatingHwInfoView 自己
     private final List<Panel> panels = new ArrayList<>();
 
     private List<String> items = new ArrayList<>();
@@ -164,9 +156,16 @@ final class Bar {
     /**
      * 这一笔手势是否要吞掉（宿主收不到事件）。
      *
-     * 在 ACTION_DOWN 时按当时的 pinned 定下来，手柄中途切了吸附也要保持一致 ——
-     * 否则会出现"宿主只收到 DOWN 没收到 UP"或"只收到 UP 没收到 DOWN"的半截手势，
-     * 它自己的 onlyShowType 逻辑可能被误触发、顺手把窗口改宽。
+     * 真实规则（按优先级）：
+     *   1. ACTION_DOWN 时按当时的 pinned 定**基线**：吸附态整笔吞，悬浮态先放行（宿主的拖动要靠它）；
+     *   2. 吸附态：MOVE / UP / CANCEL 一律吞，宿主连 DOWN 都收不到，窗口自然拖不动；
+     *   3. 悬浮态一旦判定为"单击"，UP 也吞 —— 宿主 onTouchEvent 收到 UP 会切自己的 onlyShowType
+     *      并把窗口挪回它记的 LAST_X/LAST_Y（0.4.6 实测挪了 900px）。代价是宿主看到
+     *      "有 DOWN 没 UP"的半截手势，实测无副作用，这是 0.4.7 的取舍；
+     *   4. 有 MOVE 的手势不算点击：整笔照常透传，宿主的拖动逻辑完全不受影响。
+     *
+     * 唯一的硬约束：**同一笔手势里不许把已吞的放开**（CANCEL 也不能），否则会出现
+     * "只收到 CANCEL 没收到 DOWN"这种更奇怪的半截手势。所以 CANCEL 分支不重置它。
      */
     private boolean gestureSwallow;
 
@@ -175,41 +174,45 @@ final class Bar {
     /** 单击后待执行的选择：等双击窗口过去再落地，免得双击先触发一次收缩。 */
     private String pendingOnly;
 
-    /** 见 {@link #pendingOnly}；延迟 {@link #DOUBLE_GAP_MS} 执行。 */
+    /**
+     * 见 {@link #pendingOnly}；延迟 {@link #DOUBLE_GAP_MS} 执行。
+     *
+     * 整个 body 必须包 try/catch：这是 post 到**宿主主 Looper** 的 Runnable，抛出去没有任何
+     * 上层拦得住，等于把 com.zui.game.service 直接崩掉。ticker 一直这么包着，这里早先漏了。
+     */
     private final Runnable applyPending = new Runnable() {
         @Override
         public void run() {
             String id = pendingOnly;
             pendingOnly = null;
-            // 这 300ms 里窗口可能已经关了/换了新 Bar：别在死掉的 View 树上 fill、也别写状态
-            if (id == null || pinned || CURRENT != Bar.this) return;
-            // 再点同一组 = 展开全部（比较的是图标分组键，不是单个 id）
-            boolean same = only != null && Icons.groupKey(only).equals(Icons.groupKey(id));
-            selectOnly(same ? null : id);
+            try {
+                // 这 300ms 里窗口可能已经关了/换了新 Bar：别在死掉的 View 树上 fill、也别写状态
+                if (id == null || pinned || CURRENT != Bar.this) return;
+                // 再点同一组 = 展开全部（比较的是图标分组键，不是单个 id）
+                boolean same = only != null && Icons.groupKey(only).equals(Icons.groupKey(id));
+                selectOnly(same ? null : id);
+            } catch (Throwable t) {
+                Log.w(TAG, "apply pending failed", t);
+            }
         }
     };
 
-    private Bar(Context ctx, Source source, Object owner, List<String> items) {
+    private Bar(Context ctx, HwSource src, View ownerView, List<String> items) {
         this.ctx = ctx;
-        this.source = source;
-        this.owner = owner;
-        this.ownerView = owner instanceof View ? (View) owner : null;
+        this.src = src;
+        this.ownerView = ownerView;
         this.items = items;
     }
 
     private static final class Panel {
         final ViewGroup parent;
         final LinearLayout box;
-        final boolean grid;      // true = 两列网格（灵动岛左窗），false = 单行 pill
-        final boolean pillBg;    // true = 有胶囊背景（hw 路径），吸附态要换参数的就是它
         /** 这个面板上的所有读数格，render() 直接平铺遍历，不再靠 View 树 + tag 反推。 */
         final List<Cell> cells = new ArrayList<>();
 
-        Panel(ViewGroup parent, LinearLayout box, boolean grid, boolean pillBg) {
+        Panel(ViewGroup parent, LinearLayout box) {
             this.parent = parent;
             this.box = box;
-            this.grid = grid;
-            this.pillBg = pillBg;
         }
     }
 
@@ -235,7 +238,7 @@ final class Bar {
             MAIN.post(() -> takeoverHw(self));
             return;
         }
-        if (CURRENT != null && CURRENT.owner == self) {
+        if (CURRENT != null && CURRENT.ownerView == self) {
             CURRENT.enforce();
             return;
         }
@@ -245,8 +248,7 @@ final class Bar {
         Context ctx = self.getContext();
         if (ctx == null) return;
         Bar bar = new Bar(ctx, new HwSource(self), self, Items.read(ctx));
-        bar.attach((ViewGroup) self, false, true);
-        Probe.maybeRun(ctx);
+        bar.attach((ViewGroup) self);
         if (bar.panels.isEmpty()) return;
         CURRENT = bar;
         bar.resizeOwner(self);
@@ -255,51 +257,6 @@ final class Bar {
         Log.i(TAG, "hw takeover ok, items=" + bar.items + " only=" + bar.only
                 + " pinned=" + bar.pinned);
         MAIN.post(bar.ticker);
-    }
-
-    /**
-     * IslandWindow.showLeft / showLandscape / updateView 之后调用。
-     *
-     * 默认**不接管**（`y700_mon_island` 未设为 1 时直接返回）：这个窗口不是「监控条」的
-     * 另一种皮肤，而是游戏助手「游戏视野」自带的灵动岛形态，数据绑定、尺寸、排版都是它
-     * 自己的。照 FloatingHwInfoView 的思路硬接管，只会把原生内容 GONE 掉、换成一排
-     * `--`（v0.4.8 现场，NOTES §20），比官方样式差得多。
-     */
-    static void takeoverIsland(final Object win) {
-        if (win == null) return;
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            MAIN.post(() -> takeoverIsland(win));
-            return;
-        }
-        if (CURRENT != null && CURRENT.owner == win) {
-            CURRENT.enforce();
-            return;
-        }
-        Context ctx = (Context) Refl.get(win, "context");
-        if (ctx == null) return;
-        if (!State.islandTakeover(ctx)) {
-            // 上一次会话接管过、这次关掉了：把旧 bar 收掉。
-            // island 的 owner 不是 View，没有 isAttachedToWindow 自检，不收会一直空转。
-            Bar old = CURRENT;
-            if (old != null && old.ownerView == null) old.retire();
-            return;
-        }
-        Bar bar = new Bar(ctx, new IslandSource(win), win, Items.read(ctx));
-        View top = (View) Refl.get(win, "landscapeRootView");
-        View left = (View) Refl.get(win, "leftRoot");
-        if (top instanceof ViewGroup) bar.attach((ViewGroup) top, false, false);
-        if (left instanceof ViewGroup) bar.attach((ViewGroup) left, true, false);
-        if (bar.panels.isEmpty()) return;
-        CURRENT = bar;
-        Sampler.start(ctx);
-        Log.i(TAG, "island takeover ok, roots=" + bar.panels.size() + " items=" + bar.items);
-        MAIN.post(bar.ticker);
-    }
-
-    static void enforce(Object owner) {
-        Bar bar = CURRENT;
-        if (bar == null || bar.owner != owner) return;
-        bar.enforce();
     }
 
     private void enforce() {
@@ -312,21 +269,16 @@ final class Bar {
 
     // ---------------------------------------------------------------- 挂载
 
-    private void attach(ViewGroup parent, boolean grid, boolean pillBg) {
+    private void attach(ViewGroup parent) {
         try {
             LinearLayout box = new LinearLayout(ctx);
             box.setTag(BOX_TAG);
-            box.setOrientation(grid ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-            box.setGravity(grid ? Gravity.TOP | Gravity.CENTER_HORIZONTAL : Gravity.CENTER_VERTICAL);
-            if (pillBg) {
-                // 原生底在 floating_hw_root 上（shape_floating_hw_bg: #99151515 / 19dp 圆角 / 56dp 高），
-                // 被一起 GONE 了，这里按同样观感补一层；具体色值/圆角/内边距由 stylePill 按
-                // 悬浮态与吸附态两套参数给。
-                stylePill(box);
-            } else {
-                int pad = dp(2);
-                box.setPadding(pad, pad, pad, pad);
-            }
+            box.setOrientation(LinearLayout.HORIZONTAL);
+            box.setGravity(Gravity.CENTER_VERTICAL);
+            // 原生底在 floating_hw_root 上（shape_floating_hw_bg: #99151515 / 19dp 圆角 / 56dp 高），
+            // 被一起 GONE 了，这里按同样观感补一层；具体色值/圆角/内边距由 stylePill 按
+            // 悬浮态与吸附态两套参数给。
+            stylePill(box);
             // 同一个 view 可能被复用（窗口移除后又加回来，中间 retire 过一次），
             // 先把上一轮留下的 box 清掉，避免同一个父容器里叠两条。
             for (int i = parent.getChildCount() - 1; i >= 0; i--) {
@@ -338,13 +290,13 @@ final class Bar {
             lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
             box.setLayoutParams(lp);
 
-            Panel panel = new Panel(parent, box, grid, pillBg);
+            Panel panel = new Panel(parent, box);
             panels.add(panel);
             fill(panel);
             hideNative(panel);
             // 条子宽度一变就同步给宿主的 hwWidth（它的拖动夹取用这个字段，且永不更新）
             box.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> syncHostWidth(r - l));
-            Log.i(TAG, "attach grid=" + grid + " parent=" + parent.getClass().getName());
+            Log.i(TAG, "attach parent=" + parent.getClass().getName());
         } catch (Throwable t) {
             Log.e(TAG, "attach failed", t);
         }
@@ -388,7 +340,7 @@ final class Bar {
      */
     static boolean handleTouch(View self, MotionEvent ev) {
         Bar bar = CURRENT;
-        if (bar == null || bar.owner != self) return false;
+        if (bar == null || bar.ownerView != self) return false;
         return bar.onTouch(ev);
     }
 
@@ -438,7 +390,8 @@ final class Bar {
                 lastTapAt = 0;
                 pendingOnly = null;
                 MAIN.removeCallbacks(applyPending);
-                gestureSwallow = false;
+                // 不重置 gestureSwallow：吞与不吞在 DOWN 时定了基线、中途只许收紧，
+                // 这里放开会让吸附态（DOWN 已吞）给宿主一个"没有 DOWN 的孤立 CANCEL"。
                 break;
             default:
                 break;
@@ -591,7 +544,7 @@ final class Bar {
     /** 重建所有面板的 View 树（字号/背景/项集合变化后必须走这里：槽位宽度是按画笔量的）。 */
     private void rebuild() {
         for (Panel panel : panels) {
-            if (panel.pillBg) stylePill(panel.box);
+            stylePill(panel.box);
             fill(panel);
         }
         render();
@@ -612,7 +565,7 @@ final class Bar {
      * 只写这一个字段：`onlyShowType`、`params` 等宿主在别处还有读者，不能碰。
      */
     private void syncHostWidth(int w) {
-        if (ownerView == null || w <= 0) return;                       // island 分支没有这个字段
+        if (w <= 0) return;
         int v = w + dp(EDGE_INSET_DP);
         if (v == hostHwWidth) return;
         if (!Refl.setInt(ownerView, "hwWidth", v)) return;
@@ -623,58 +576,62 @@ final class Bar {
     /**
      * 条子变宽后可能会伸出屏幕（贴右边时 x 是"距右内缩"，宽度一涨左边缘就跑到屏幕外）。
      * 这里在布局完成后把 x/y 夹回屏幕内：只夹不安全的方向，不动用户正常拖到的位置。
+     *
+     * 和 {@link #applyPending} 一样，这是 post 到宿主主 Looper 的 Runnable，body 必须自己兜住异常：
+     * 漏出去就是宿主进程崩。这里的反射 + updateViewLayout 恰好是最容易在 ROM 升级后抛的地方。
      */
     private void clampIntoPanel() {
-        if (ownerView == null) return;
         MAIN.postDelayed(() -> {
-            if (pinned || ownerView == null || CURRENT != Bar.this) return;
-            Object p = Refl.get(ownerView, "params");
-            Object wm = Refl.get(ownerView, "windowManager");
-            if (!(p instanceof WindowManager.LayoutParams) || !(wm instanceof WindowManager)) return;
-            WindowManager.LayoutParams lp = (WindowManager.LayoutParams) p;
-            // 用**自己的 box** 量，而不是 ownerView：刚 restore 的那一瞬间宿主可能还没按
-            // wrap_content 重新布局，ownerView.getWidth() 会给一个旧的整屏尺寸，
-            // 于是把合法位置错误地夹走（0.4.2 实测把 922,266 夹成 888,279 的元凶）。
-            int w = 0;
-            int h = 0;
-            for (Panel panel : panels) {
-                if (!panel.pillBg) continue;
-                w = Math.max(w, panel.box.getWidth());
-                h = Math.max(h, panel.box.getHeight());
-            }
-            if (w <= 0 || h <= 0) return;
-            // 左右各留 EDGE_INSET_DP：与宿主右边的 marginStart 一致，
-            // 这样「重建/展开」和「手动拖到边」得到的是同一条界线。
-            int inset = dp(EDGE_INSET_DP);
-            int sw = ctx.getResources().getDisplayMetrics().widthPixels;
-            int sh = ctx.getResources().getDisplayMetrics().heightPixels;
-            int hi = Math.max(inset, sw - w - inset);
-            int nx = Math.max(inset, Math.min(lp.x, hi));
-            int ny = Math.max(0, Math.min(lp.y, sh - h - dp(4)));
-            if (nx == lp.x && ny == lp.y) return;
-            lp.x = nx;
-            lp.y = ny;
             try {
-                ((WindowManager) wm).updateViewLayout(ownerView, lp);
-            } catch (Throwable ignored) {
+                if (pinned || CURRENT != Bar.this) return;
+                Object p = Refl.get(ownerView, "params");
+                Object wm = Refl.get(ownerView, "windowManager");
+                if (!(p instanceof WindowManager.LayoutParams) || !(wm instanceof WindowManager)) return;
+                WindowManager.LayoutParams lp = (WindowManager.LayoutParams) p;
+                // 用**自己的 box** 量，而不是 ownerView：刚 restore 的那一瞬间宿主可能还没按
+                // wrap_content 重新布局，ownerView.getWidth() 会给一个旧的整屏尺寸，
+                // 于是把合法位置错误地夹走（0.4.2 实测把 922,266 夹成 888,279 的元凶）。
+                int w = 0;
+                int h = 0;
+                for (Panel panel : panels) {
+                    w = Math.max(w, panel.box.getWidth());
+                    h = Math.max(h, panel.box.getHeight());
+                }
+                if (w <= 0 || h <= 0) return;
+                // 左右各留 EDGE_INSET_DP：与宿主右边的 marginStart 一致，
+                // 这样「重建/展开」和「手动拖到边」得到的是同一条界线。
+                int inset = dp(EDGE_INSET_DP);
+                int sw = ctx.getResources().getDisplayMetrics().widthPixels;
+                int sh = ctx.getResources().getDisplayMetrics().heightPixels;
+                int hi = Math.max(inset, sw - w - inset);
+                int nx = Math.max(inset, Math.min(lp.x, hi));
+                int ny = Math.max(0, Math.min(lp.y, sh - h - dp(4)));
+                if (nx == lp.x && ny == lp.y) return;
+                lp.x = nx;
+                lp.y = ny;
+                try {
+                    ((WindowManager) wm).updateViewLayout(ownerView, lp);
+                } catch (Throwable ignored) {
+                }
+                savedX = nx;
+                savedY = ny;
+                State.pos(ctx, nx, ny);
+                Log.i(TAG, "clamped to " + nx + "," + ny);
+            } catch (Throwable t) {
+                Log.w(TAG, "clamp failed", t);
             }
-            savedX = nx;
-            savedY = ny;
-            State.pos(ctx, nx, ny);
-            Log.i(TAG, "clamped to " + nx + "," + ny);
         }, 80);
     }
 
     /** 拖动结束后把窗口位置记下来（吸附态不记，位置固定为 0,0）。 */
     static void afterTouch(View self, MotionEvent ev) {
         Bar bar = CURRENT;
-        if (bar == null || bar.owner != self) return;
+        if (bar == null || bar.ownerView != self) return;
         bar.savePosIfNeeded(ev);
     }
 
     private void savePosIfNeeded(MotionEvent ev) {
-        if (pinned || ownerView == null) return;
-        if (ev.getActionMasked() != MotionEvent.ACTION_UP) return;
+        if (pinned || ev.getActionMasked() != MotionEvent.ACTION_UP) return;
         Object p = Refl.get(ownerView, "params");
         if (!(p instanceof WindowManager.LayoutParams)) return;
         WindowManager.LayoutParams lp = (WindowManager.LayoutParams) p;
@@ -727,15 +684,14 @@ final class Bar {
     // ---------------------------------------------------------------- 数据
 
     /** 直接读宿主已经格式化好的 TextView（含单位），不重写采集链路；pwr 宿主没有，自己采。 */
-    private static final class HwSource implements Source {
+    private static final class HwSource {
         private final View self;
 
         HwSource(View self) {
             this.self = self;
         }
 
-        @Override
-        public String value(String id, boolean leftSide) {
+        String value(String id) {
             String own = ownText(id);
             if (own != null) return own;
             String field;
@@ -776,10 +732,7 @@ final class Bar {
         }
     }
 
-    /**
-     * 两条取值路径共同的前缀：pwr 与自采项（宿主没有）先在这里答，答不了返回 null，
-     * 再由各自的宿主字段兜底（hw 读 TextView、island 拼 leftXxxValue）。
-     */
+    /** 自采项先在这里答（pwr 走 BatteryManager，其余走 sysfs）；答不了返回 null，再由宿主字段兜底。 */
     private static String ownText(String id) {
         if (Items.PWR.equals(id)) return Power.text();
         return selfValue(id);
@@ -799,45 +752,6 @@ final class Bar {
         }
     }
 
-    private static final class IslandSource implements Source {
-        private final Object win;
-
-        IslandSource(Object win) {
-            this.win = win;
-        }
-
-        @Override
-        public String value(String id, boolean leftSide) {
-            String own = ownText(id);
-            if (own != null) return own;
-            // 灵动岛没有电量控件，用同一份自采数据兜底（该分支在本 ROM 从未触发，保持语义一致）
-            if (Items.BATT.equals(id)) return Power.levelText();
-            String cap;
-            switch (id) {
-                case Items.FPS:
-                    cap = "Fps";
-                    break;
-                case Items.CPU:
-                    cap = "Cpu";
-                    break;
-                case Items.GPU:
-                    cap = "Gpu";
-                    break;
-                case Items.TEMP:
-                    cap = "Temperature";
-                    break;
-                default:
-                    return "--";
-            }
-            View v = (View) Refl.get(win, (leftSide ? "left" : "") + cap + "Value");
-            if (v instanceof TextView) {
-                CharSequence cs = ((TextView) v).getText();
-                if (cs != null && cs.length() > 0) return cs.toString();
-            }
-            return "--";
-        }
-    }
-
     private final Runnable ticker = new Runnable() {
         @Override
         public void run() {
@@ -845,10 +759,8 @@ final class Bar {
             try {
                 // 被新 Bar 顶替了：这条 ticker 到此为止，不再 repost
                 if (CURRENT != Bar.this) return;
-                // 宿主把窗口关了（退游戏）：View 脱离 Window，收摊。
-                // island 分支的 owner 不是 View（ownerView == null），这里没有自检，
-                // 但该 ROM 上灵动岛从未被创建，接受这个已知边界。
-                if (ownerView != null && !ownerView.isAttachedToWindow()) {
+                // 宿主把窗口关了（退游戏）：View 脱离 Window，收摊
+                if (!ownerView.isAttachedToWindow()) {
                     retire();
                     return;
                 }
@@ -884,7 +796,7 @@ final class Bar {
     private void retire() {
         CURRENT = null;
         Sampler.stop();
-        Log.i(TAG, "hw retire");
+        Log.i(TAG, "retire");
     }
 
     /**
@@ -894,7 +806,7 @@ final class Bar {
     private void render() {
         for (Panel p : panels) {
             for (Cell c : p.cells) {
-                String text = format(c.id, source.value(c.id, p.grid));
+                String text = format(c.id, src.value(c.id));
                 if (!text.contentEquals(c.view.getText())) {
                     c.view.setText(text);
                     ensureFits(c.cell);
@@ -927,7 +839,7 @@ final class Bar {
      */
     private void dumpLayoutIfProbe() {
         if (layoutDumps >= LAYOUT_DUMPS) return;
-        if (!Probe.isOn(ctx)) {
+        if (!State.probeOn(ctx)) {
             layoutDumps = LAYOUT_DUMPS;      // 关着就直接放弃，别每拍读一次 Settings
             return;
         }
@@ -966,17 +878,8 @@ final class Bar {
     private void fill(Panel p) {
         p.cells.clear();
         p.box.removeAllViews();
-        List<List<String>> groups = groups();
-        if (p.grid) {
-            LinearLayout row = null;
-            for (int i = 0; i < groups.size(); i++) {
-                if (i % 2 == 0) row = newRow(p.box, true);
-                addGroup(p, row, groups.get(i), true);
-            }
-        } else {
-            LinearLayout row = newRow(p.box, false);
-            for (List<String> g : groups) addGroup(p, row, g, false);
-        }
+        LinearLayout row = newRow(p.box);
+        for (List<String> g : groups()) addGroup(p, row, g);
     }
 
     /**
@@ -1017,20 +920,19 @@ final class Bar {
         return out;
     }
 
-    private LinearLayout newRow(LinearLayout box, boolean weighted) {
+    private LinearLayout newRow(LinearLayout box) {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         box.addView(row, new LinearLayout.LayoutParams(
-                weighted ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return row;
     }
 
     /**
      * 一组 = 「图标 + 一个或多个读数」，整条 bar 顺着排一行。
      *
-     * 同一组里的读数共用左边那个图标，中间只留 6dp 间距，所以看起来是
+     * 同一组里的读数共用左边那个图标，读数之间只留 {@link #VALUE_GAP_DP} 的间距，所以看起来是
      * 「芯片 2.11GHz 36.8°C」这样一簇，而不是每个数字都顶一个图标。
      * 建出来的每个 TextView 顺手记进 Panel.cells，render() 直接照着刷。
      *
@@ -1040,7 +942,7 @@ final class Bar {
      * 图标和后面每一项的 x 坐标都不动 —— 之前是 `Gravity.CENTER`，整组内容被
      * 重新居中，读数一变长图标就跟着左右挪。
      */
-    private void addGroup(Panel p, LinearLayout row, List<String> ids, boolean weighted) {
+    private void addGroup(Panel p, LinearLayout row, List<String> ids) {
         LinearLayout cell = new LinearLayout(ctx);
         cell.setOrientation(LinearLayout.HORIZONTAL);
         // 不能 CENTER：内容比格子窄时会被重新居中，图标位置就跟着读数长度漂
@@ -1080,14 +982,10 @@ final class Bar {
             p.cells.add(new Cell(value, cell, id));
         }
 
-        LinearLayout.LayoutParams lp = weighted
-                ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                : new LinearLayout.LayoutParams(iconW + cellWidthPx(ids),
-                        ViewGroup.LayoutParams.WRAP_CONTENT);
-        if (!weighted) {
-            lp.leftMargin = dp(GROUP_GAP_DP);
-            lp.rightMargin = dp(GROUP_GAP_DP);
-        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                iconW + cellWidthPx(ids), ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = dp(GROUP_GAP_DP);
+        lp.rightMargin = dp(GROUP_GAP_DP);
         row.addView(cell, lp);
     }
 
@@ -1179,8 +1077,8 @@ final class Bar {
      * 明显短于槽时（比例数字下很常见，如 cpu "2.11GHz" 比 "8.88GHz" 样本窄 10+px），
      * Σ文本 ≤ 格子宽、Σmax(文本,槽) 已超，兜底不触发、末尾读数被裁出格子。
      *
-     * 只处理「固定宽度」的格子：width 是 0（weighted 等分）或 -2（wrap_content）都不动，
-     * 否则会把灵动岛网格的等分布局改写成绝对宽度（v0.1 的隐患，该分支此前从未触发）。
+     * 只处理「固定宽度」的格子：wrap_content（-2）不动 —— 那种格子的宽度本来就该由内容决定，
+     * 改成绝对值等于把它钉死。`lp.width <= 0` 同时兜住 -1/-2 和以后可能出现的等分格。
      *
      * 这里的取整余量必须与 {@link #cellWidthPx} 保持一致（都是 dp(1)）：0.2.3 把那边从
      * dp(2) 收到 dp(1) 时漏了这里，导致每格首帧都会"need 比 width 大 1dp"而悄悄长宽 2~3px，

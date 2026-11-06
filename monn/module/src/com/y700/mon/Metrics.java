@@ -93,28 +93,33 @@ final class Metrics {
     }
 
     /**
-     * 建索引。zone 目录结构是稳定的，正常只跑一次；中途出错（list 抛异常）或列不出目录
-     * （权限暂拒）时不置位，下一秒重试——代价只是一次失败的 list()，换来权限恢复后自愈，
-     * 而不是永久 "--"。
+     * 建索引。zone 目录结构是稳定的，正常只跑一次；**拿不到结果就不置位**，下一秒重试——
+     * 代价只是一次失败的 list()，换来权限恢复后自愈，而不是永久 "--"。
+     *
+     * 「拿不到」有三种形态，都必须挡住，缺一个就会把索引锁死在空表上：
+     *   1. list() 抛异常；
+     *   2. list() 返回 null（目录不可读，权限暂拒时就是这样）；
+     *   3. 列得出目录，但一个 type 都读不出来（同样是权限，只是失败点后移）。
      */
     private static void ensureZones() {
         if (zonesReady) return;
+        String[] names;
+        try {
+            names = new File(THERMAL).list();
+        } catch (Throwable t) {
+            return;                                  // 形态 1：下一秒重试
+        }
+        if (names == null) return;                   // 形态 2：下一秒重试
         List<String> cpu = new ArrayList<>();
         List<String> gpu = new ArrayList<>();
-        try {
-            String[] names = new File(THERMAL).list();
-            if (names != null) {
-                for (String n : names) {
-                    if (!n.startsWith("thermal_zone")) continue;
-                    String type = readLine(THERMAL + "/" + n + "/type");
-                    if (type == null) continue;
-                    if (isCpuZone(type)) cpu.add(n);
-                    else if (type.startsWith("gpuss-")) gpu.add(n);
-                }
-            }
-        } catch (Throwable t) {
-            return;                                  // 不置位，下一秒重试
+        for (String n : names) {
+            if (!n.startsWith("thermal_zone")) continue;
+            String type = readLine(THERMAL + "/" + n + "/type");
+            if (type == null) continue;
+            if (isCpuZone(type)) cpu.add(n);
+            else if (type.startsWith("gpuss-")) gpu.add(n);
         }
+        if (cpu.isEmpty() && gpu.isEmpty()) return;   // 形态 3：下一秒重试
         cpuZones = cpu;
         gpuZones = gpu;
         zonesReady = true;                           // 两张表都赋完值才算就绪

@@ -8,16 +8,21 @@ import java.lang.reflect.Method;
 
 import io.github.libxposed.api.XposedModule;
 
-/** IslandWindow 上的所有注入点。全部独立 try/catch，任何一处失败不影响宿主。 */
+/**
+ * FloatingHwInfoView 上的两个注入点。各自独立 try/catch，任何一处失败都不影响宿主。
+ *
+ * 这里**只观察、不改宿主的判断**：
+ *   - onAttachedToWindow → 挂上自己的 UI（proceed 之后，宿主的布局已经就绪）；
+ *   - onTouchEvent        → 决定这一笔手势透不透传（见 {@link Bar#handleTouch}）。
+ *
+ * 曾经还挂过 IslandWindow（游戏助手「游戏视野」的灵动岛形态）的 showLeft / showLandscape /
+ * updateView / setHWInfoVisibility 等六个入口，用来把宿主的可见性判断顶回 VISIBLE。
+ * 那条分支在本 ROM 上接管后只能得到一排 "--"（NOTES §20），已整体删除；
+ * 相应地「忽略宿主 setHWInfoVisibility(false)」的问题也不存在了。
+ */
 final class MonHooks {
     private static final String TAG = MainHook.TAG;
-    private static final String CLS_ISLAND_WINDOW = "com.zui.game.service.ui.island.IslandWindow";
     private static final String CLS_HW_INFO_VIEW = "com.zui.game.service.ui.hw.FloatingHwInfoView";
-
-    /** 挂上之后要做的动作，参数是宿主对象自身。 */
-    private interface Reaction {
-        void on(Object self) throws Throwable;
-    }
 
     private MonHooks() {
     }
@@ -25,7 +30,6 @@ final class MonHooks {
     static void install(XposedModule m, ClassLoader cl) {
         hookHwInfo(m, cl);
         hookTouch(m, cl);
-        hookIsland(m, cl);
     }
 
     /** 主目标：悬浮监控条。构造后第一次 attach 到 WindowManager 时接管。 */
@@ -87,47 +91,6 @@ final class MonHooks {
             m.log(Log.INFO, TAG, "hooked FloatingHwInfoView.onTouchEvent");
         } catch (Throwable t) {
             m.log(Log.ERROR, TAG, "hook FloatingHwInfoView.onTouchEvent failed", t);
-        }
-    }
-
-    private static void hookIsland(XposedModule m, ClassLoader cl) {
-        Class<?> c;
-        try {
-            c = Class.forName(CLS_ISLAND_WINDOW, false, cl);
-        } catch (Throwable t) {
-            m.log(Log.ERROR, TAG, "IslandWindow not found", t);
-            return;
-        }
-
-        // 三个「显示窗口」入口：进游戏、切横竖屏、更新形态都会走到其中一个
-        hook(m, c, "showLeft", new Class<?>[0], Bar::takeoverIsland);
-        hook(m, c, "showLandscape", new Class<?>[0], Bar::takeoverIsland);
-        hook(m, c, "updateView", new Class<?>[]{int.class}, Bar::takeoverIsland);
-
-        // 宿主按原生子项的可见性决定外层窗是否显示；我们把这些子项都 GONE 了，必须抢回来
-        hook(m, c, "setHWInfoVisibility", new Class<?>[]{boolean.class}, Bar::enforce);
-        hook(m, c, "setLeftHWInfoVisibility", new Class<?>[]{boolean.class}, Bar::enforce);
-        hook(m, c, "updateLandscapeVisibility", new Class<?>[0], Bar::enforce);
-        hook(m, c, "updateLeftRootVisibility", new Class<?>[0], Bar::enforce);
-    }
-
-    /** 统一挂载点：proceed 之后执行 reaction；proceed 与 reaction 的异常都只记日志不抛。 */
-    private static void hook(XposedModule m, Class<?> c, String name, Class<?>[] types,
-                             Reaction reaction) {
-        try {
-            Method target = c.getDeclaredMethod(name, types);
-            m.hook(target).setId("y700mon:" + name).intercept(chain -> {
-                Object result = chain.proceed();
-                try {
-                    reaction.on(chain.getThisObject());
-                } catch (Throwable t) {
-                    m.log(Log.ERROR, TAG, name + " hook action failed", t);
-                }
-                return result;
-            });
-            m.log(Log.INFO, TAG, "hooked " + name);
-        } catch (Throwable t) {
-            m.log(Log.ERROR, TAG, "hook " + name + " failed", t);
         }
     }
 }
