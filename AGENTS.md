@@ -85,8 +85,9 @@ binder.so  scene-daemon  toolkit/  measure.sh  rate.sh  rate2.sh  input_devices
 | `.build/` | 编译工具链（隐藏目录）：`build-tools/`（35.0.0）+ `platform-36/android.jar` + `overlay.keystore`；JDK 用系统 17 | `TB323FU_Y700_GEN5_2026.md` §4 |
 | `RR/` | 逐游戏刷新率上限 App（gamehz）：维护 `ext_force_refresh_rate_list` + 刷新率磁贴 | `RR/README.md` |
 | `RRN/` | Vector 模块：hook 游戏助手做逐游戏刷新率锁定 + 设置页列表（当前主力） | `RRN/NOTES.md`、`RRN/plan.md` |
-| `monn/` | Vector 模块：接管游戏助手监控条 `FloatingHwInfoView` | `monn/ENV.md`、`monn/NOTES.md`、`monn/PLAN.md` |
-| `topMon/` | 普通 App：顶部监控横条（`com.y700.scc`） | `topMon/review.md` |
+| `monn/` | Vector 模块：接管游戏助手监控条 `FloatingHwInfoView`（设备上现役的监控条） | `monn/ENV.md`、`monn/NOTES.md`、`monn/PLAN.md` |
+| `gamehelperHomeButton/` | Vector 模块：游戏助手面板第 0 位加「回桌面」按钮（hook `FeatureListAdapter.submit` + 注入 HOME） | `gamehelperHomeButton/README.md`、`REVIEW.md` |
+| `topMon/` | 普通 App：顶部监控横条（`com.y700.scc` 4.1）—— **2026-11-06 核查：设备上已不在，监控条现由 `monn` 接管**，留作源码与设计参考 | `topMon/review.md` |
 | `battAnalysis/` | batterystats 耗电分析脚本与报告 | `battAnalysis/调查报告.md` |
 | `rootProcedure/` | Root 实操、dump/工具、状态栏电池方案等历史资料 | `rootProcedure/Y700五代_Root实操_完成版.md` |
 
@@ -127,7 +128,8 @@ export PATH="$JAVA_HOME/bin:$PATH"
 配套两条：脚本里有 `jdk-*` 通配就必须 `setopt null_glob`（否则无匹配直接退出）；
 调用 javac 一律用 `"$JAVAC"`，不要裸 `javac`。
 
-已按此改并实测通过：`monn/module`、`RRN/module`、`RR/gamehz`、`topMon`。
+已按此改并实测通过：`monn/module`、`RRN/module`、`RR/gamehz`、`topMon`、`gamehelperHomeButton/module`
+（后者原先指向工作区外的 `../../y700gen5RR/build` 且保留 `command -v javac` 兜底，2026-11-06 一并改正）。
 `monn/module.bak-0.1`（v0.1 冻结快照）和 `rootProcedure/**`（历史资料）保持原样，不作范例。
 
 ### 8.2 构建被中断后必须清孤儿 javac

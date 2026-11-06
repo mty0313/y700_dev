@@ -2,6 +2,10 @@
 
 日期：2026-11-04 · 版本：4.1 (versionCode 32) · 范围：src/ 6 个 Java 文件、AndroidManifest.xml、build.sh
 
+> **状态（2026-11-06 核查，`pm list packages`）**：设备上已无 `com.y700.scc`。顶部监控条现由 Vector 模块
+> `monn`（`com.y700.mon` 0.4.8）接管宿主原生 `FloatingHwInfoView`，不再走独立 App 这条路。
+> 本文是 4.1 那次审查的存档，留作源码与设计参考，不随 monn 的迭代更新。
+
 ## 总评
 
 整体质量高。拉模式采样、`set()` 差分重绘、单 su 会话、后台线程优先级这些设计都是对的。
