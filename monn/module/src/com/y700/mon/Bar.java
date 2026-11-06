@@ -87,6 +87,16 @@ final class Bar {
     private static final int MIN_H_DP = 38;
 
     /**
+     * 悬浮条与屏幕左右边缘的距离（dp）。
+     *
+     * 右边是宿主自己保证的：`onTouchEvent` 里 `x = max(x, marginStart)`，而 marginStart 取自
+     * `dimen/floating_hw_margin_start` = **24dp**。左边宿主没有对称概念（上限只有
+     * `screenW - hwWidth`），所以想左右一致，只能由我们把 `hwWidth` 写成「实际宽 + 这个值」，
+     * 详见 {@link #syncHostWidth}。将来若嫌两边都太靠里，改这一个数即可。
+     */
+    private static final int EDGE_INSET_DP = 24;
+
+    /**
      * 双击吸附态的另一套视觉：背景更透（0x99 → 0x66）、字号与图标各小两号、
      * 内边距与最小高一起收，让常驻顶端的条子尽量不挡画面。
      * 数值都集中在这里，改观感只动这几行。
@@ -596,13 +606,18 @@ final class Bar {
      *   - 完整条 1495px 时，按 944px 算又允许左边缘拖出屏幕 550px。
      * 所以每当我们自己的宽度变了（重建/收缩/展开/吸附切换）就写回一次，让宿主用真宽度夹取。
      *
+     * 写入值 = 实际宽 + {@link #EDGE_INSET_DP}：宿主的公式变成 `x ≤ screenW - 宽 - inset`，
+     * 左边缘就停在离屏幕 {@link #EDGE_INSET_DP} 的位置，和右边的 `marginStart` 对称。
+     *
      * 只写这一个字段：`onlyShowType`、`params` 等宿主在别处还有读者，不能碰。
      */
     private void syncHostWidth(int w) {
-        if (ownerView == null || w <= 0 || w == hostHwWidth) return;   // island 分支没有这个字段
-        if (!Refl.setInt(ownerView, "hwWidth", w)) return;
-        hostHwWidth = w;
-        Log.i(TAG, "hwWidth -> " + w);
+        if (ownerView == null || w <= 0) return;                       // island 分支没有这个字段
+        int v = w + dp(EDGE_INSET_DP);
+        if (v == hostHwWidth) return;
+        if (!Refl.setInt(ownerView, "hwWidth", v)) return;
+        hostHwWidth = v;
+        Log.i(TAG, "hwWidth -> " + v + " (pill " + w + " + inset " + dp(EDGE_INSET_DP) + ")");
     }
 
     /**
@@ -628,12 +643,14 @@ final class Bar {
                 h = Math.max(h, panel.box.getHeight());
             }
             if (w <= 0 || h <= 0) return;
-            w += dp(4);
-            h += dp(4);
+            // 左右各留 EDGE_INSET_DP：与宿主右边的 marginStart 一致，
+            // 这样「重建/展开」和「手动拖到边」得到的是同一条界线。
+            int inset = dp(EDGE_INSET_DP);
             int sw = ctx.getResources().getDisplayMetrics().widthPixels;
             int sh = ctx.getResources().getDisplayMetrics().heightPixels;
-            int nx = Math.max(0, Math.min(lp.x, sw - w));
-            int ny = Math.max(0, Math.min(lp.y, sh - h));
+            int hi = Math.max(inset, sw - w - inset);
+            int nx = Math.max(inset, Math.min(lp.x, hi));
+            int ny = Math.max(0, Math.min(lp.y, sh - h - dp(4)));
             if (nx == lp.x && ny == lp.y) return;
             lp.x = nx;
             lp.y = ny;
