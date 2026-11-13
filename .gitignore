@@ -1,14 +1,27 @@
 # ============================================================================
 # y700_dev 工作区（TB323FU / Y700 Gen5）
 #
-# 原则：源码、文档、构建脚本、签名身份进仓库；
-#       第三方二进制工具链、大体积 dump、构建产物不进。
+# 原则：源码、文档、构建脚本进仓库；
+#       第三方二进制工具链、签名密钥、大体积 dump、构建产物、个人痕迹不进。
 # 忽略不等于删除——文件仍在磁盘上，只是不纳入版本控制。
+# 详见 AGENTS.md §8（构建工具链自备）。
 # ============================================================================
 
 # ---------- macOS / 编辑器 ----------
 .DS_Store
+.AppleDouble
+.LSOverride
 ._*
+.Spotlight-V100/
+.Trashes/
+.fseventsd/
+Icon?
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+*~
 # 编辑器原子写入留下的临时文件（形如 .MainActivity.java.PfsDFR）
 .*.??????
 
@@ -16,26 +29,40 @@
 **/build/
 **/out/
 *.apk
+*.aab
 *.apk.idsig
 *.dex
 *.class
-
+R.java
 # RR/build 是指向 ../.build 的软链接
 RR/build
 
+# ---------- 签名密钥（绝不入库）----------
+# 自签调试密钥可由各 build.sh / make_overlay.sh 首次构建时自动生成
+# （口令见脚本注释）。换签名会导致设备侧 adb install -r 报
+# INSTALL_FAILED_UPDATE_INCOMPATIBLE，需先卸载旧包。
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+
 # ---------- 编译工具链（第三方二进制，按 AGENTS.md §8 自备）----------
-# 只保留签名身份：keystore 重建会让设备侧 adb install -r 报签名冲突
+# .build 里自制的小工具与 overlay 源属于源码不是二进制
 /.build/*
-!/.build/overlay.keystore
-# .build 里自制的小工具与 overlay 源，属于源码不是二进制
 !/.build/make_module.sh
 !/.build/make_overlay.sh
+!/.build/make_scale_module.sh
+!/.build/gen_scaled_vectors.py
+!/.build/gen_shell_vectors.py
 !/.build/inner_names.txt
 !/.build/overlay_src/
 !/.build/module_staging/
-RRN/.toolchain/
+!/.build/tools/
 
 # 上游框架发布包（Vector / Zygisk-Next）
+RRN/.toolchain/
 RRN/dist/
 
 # ---------- vendored 上游仓库与历史二进制 ----------
@@ -49,11 +76,20 @@ rootProcedure/payload/
 battAnalysis/batterystats_*.txt
 battAnalysis/analysis/events*.jsonl
 
+# ---------- 个人痕迹 / 会话记忆（不进公开仓库）----------
+# AI 会话记忆里有内网地址、设备序列号、私人操作记录
+.workbuddy/
+**/.workbuddy/
+
 # ---------- 探测 / 临时产物 ----------
 .work/
-monn/.work/
+**/.work/
 **/.shots/
-**/.workbuddy/tmp/
+**/.artifacts/
+tmp/
 *.log
+logcat*.txt
 __pycache__/
 *.pyc
+.venv/
+venv/

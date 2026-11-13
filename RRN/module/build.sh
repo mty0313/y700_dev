@@ -4,7 +4,8 @@ set -euo pipefail
 setopt null_glob      # jdk-* 通配无匹配时不要报错
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-TOOL="<repo>/.build"
+# 工具链在工作区根目录 .build/（本脚本在 <repo>/RRN/module）
+TOOL="$(cd "$ROOT/../.." && pwd)/.build"
 ANDROID_JAR="$TOOL/platform-36/android.jar"
 BT="$TOOL/build-tools"
 BTM="$TOOL/build-tools"
