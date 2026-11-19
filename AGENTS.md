@@ -83,11 +83,10 @@ binder.so  scene-daemon  toolkit/  measure.sh  rate.sh  rate2.sh  input_devices
 | 目录 | 一句话 | 主文档 |
 |---|---|---|
 | `.build/` | 编译工具链（隐藏目录）：`build-tools/`（35.0.0）+ `platform-36/android.jar` + `overlay.keystore`；JDK 用系统 17 | `TB323FU_Y700_GEN5_2026.md` §4 |
-| `RR/` | 逐游戏刷新率上限 App（gamehz）：维护 `ext_force_refresh_rate_list` + 刷新率磁贴 | `RR/README.md` |
 | `RRN/` | Vector 模块：hook 游戏助手做逐游戏刷新率锁定 + 设置页列表（当前主力） | `RRN/README.md` |
 | `monn/` | Vector 模块：接管游戏助手监控条 `FloatingHwInfoView`（设备上现役的监控条） | `monn/README.md` |
 | `gamehelperHomeButton/` | Vector 模块：游戏助手面板第 0 位加「回桌面」按钮（hook `FeatureListAdapter.submit` + 注入 HOME） | `gamehelperHomeButton/README.md` |
-| `local_analysis/` | 本地研究过程产物（调查报告、证据集、`NOTES.md` / `PLAN.md`、探测脚本、root 实操资料）。**在 `.gitignore` 里，不入库** | 各子目录自带文档 |
+| `local_analysis/` | 本地研究过程产物（调查报告、证据集、`NOTES.md` / `PLAN.md`、探测脚本、root 实操资料、**已归档的 `RR/`（gamehz App）**）。**在 `.gitignore` 里，不入库** | 各子目录自带文档 |
 
 注：`local_analysis/rootProcedure/tools/qdl/` 是 vendored 的 QDL 仓库，其自带的 `AGENTS.md` 属于上游文件，
 不适用本工作区纪律，保留原样。仓库只展示成品；过程产物一律放 `local_analysis/`，不做版本管理。
@@ -127,7 +126,7 @@ export PATH="$JAVA_HOME/bin:$PATH"
 配套两条：脚本里有 `jdk-*` 通配就必须 `setopt null_glob`（否则无匹配直接退出）；
 调用 javac 一律用 `"$JAVAC"`，不要裸 `javac`。
 
-已按此改并实测通过：`monn/module`、`RRN/module`、`RR/gamehz`、`gamehelperHomeButton/module`
+已按此改并实测通过：`monn/module`、`RRN/module`、`gamehelperHomeButton/module`
 （后者原先指向工作区外的 `../../y700gen5RR/build` 且保留 `command -v javac` 兜底，2026-11-06 一并改正；
 `topMon` 也曾按此改过，该工程已于 2026-11-13 删除）。
 `local_analysis/monn/module.bak-0.1`（v0.1 冻结快照）和 `local_analysis/rootProcedure/**`（历史资料）

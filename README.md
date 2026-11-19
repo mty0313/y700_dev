@@ -1,6 +1,6 @@
 # y700_dev — 拯救者 Y700 五代（TB323FU）改造集合
 
-本仓库是联想拯救者 Y700 五代平板上的一套改造：1 个普通 App、3 个 Vector（libxposed）模块、
+本仓库是联想拯救者 Y700 五代平板上的一套改造：3 个 Vector（libxposed）模块、
 1 套状态栏电池 RRO 的生成脚本，以及不依赖 Gradle / Android Studio 的构建脚本。
 
 仓库只放**成品**：源码、构建脚本、面向使用者的说明。调查过程、证据集、调试笔记留在本机
@@ -18,7 +18,6 @@
 
 | 目录 | 类型 | 作用 | 版本 |
 |---|---|---|---|
-| [`RR/`](RR/) | 普通 App `com.y700.gamehz` | 维护 `ext_force_refresh_rate_list` + 「显示刷新率」磁贴 | 1.24 |
 | [`RRN/`](RRN/) | Vector 模块 `com.y700.rrn` | 在游戏助手设置页提供逐游戏开关，运行时按配置钉 `peak_refresh_rate` | 0.1 |
 | [`monn/`](monn/) | Vector 模块 `com.y700.mon` | 接管游戏助手悬浮监控条 `FloatingHwInfoView` | 0.5.3 |
 | [`gamehelperHomeButton/`](gamehelperHomeButton/) | Vector 模块 `com.y700.ghhome` | 面板第 0 位加「回桌面」，点击注入 `KEYCODE_HOME` | 0.3 |
@@ -26,12 +25,14 @@
 
 三个 Vector 模块的作用域都只有 `com.zui.game.service`，互不干扰，可单独装/卸。
 
+> 曾有一个普通 App `com.y700.gamehz`（`RR/`，维护 `ext_force_refresh_rate_list` + 刷新率磁贴，
+> v1.24）：逐游戏锁定功能已由 `RRN` 覆盖，项目归档，源码不再入库，留在本机 `local_analysis/RR/`。
+
 ## 各项目的作用
 
-**刷新率。** 游戏助手把列表里的游戏按 165Hz 拉满，但 `ext_force_refresh_rate_list`
-只投到窗口层，最终面板模式由 `ZuiPP` 的 GameExplore 兜底重写成最高档。
-因此分为两条路：普通 App 维护强制列表；需要压住「窗口不声明刷新率」的游戏时，
-模块在助手进程内补钉 `peak_refresh_rate`。
+**刷新率。** 游戏助手把列表里的游戏按 165Hz 拉满，而 `ext_force_refresh_rate_list`
+只投到窗口层、最终面板模式由 `ZuiPP` 的 GameExplore 兜底重写成最高档。
+`RRN` 在助手进程内按游戏补钉 `peak_refresh_rate`，压住「窗口不声明刷新率」的游戏。
 
 **监控条。** 宿主自带的悬浮条只有 6 项，电量读数还依赖系统设置里的开关。
 `monn` 在宿主进程内接管这个 View：宿主已有的项直接读它算好的 `TextView`，
@@ -53,10 +54,8 @@
 ```
 
 JDK 17 用系统装的即可（macOS 上在 `~/Library/Java/JavaVirtualMachines/`），脚本自己解析路径。
-`RR/build` 是指向 `../.build` 的软链。
 
 ```bash
-cd RR/gamehz && ./build.sh 24 1.24      # 参数：versionCode versionName
 cd monn/module && ./build.sh
 cd RRN/module && ./build.sh
 cd gamehelperHomeButton/module && ./build.sh
@@ -71,12 +70,11 @@ cd gamehelperHomeButton/module && ./build.sh
 ```
 AGENTS.md                    工作区纪律（设备操作红线、构建约定）
 TB323FU_Y700_GEN5_2026.md    设备事实：机型、刷新率机制、工具链、刷机红线
-RR/                          gamehz（普通 App）
 RRN/                         Vector 模块：逐游戏刷新率锁定
 monn/                        Vector 模块：监控条接管
 gamehelperHomeButton/        Vector 模块：回桌面按钮
 .build/                      构建脚本（二进制与密钥被 gitignore）
-local_analysis/              本地研究过程产物（被 gitignore）
+local_analysis/              本地研究过程产物（被 gitignore，含归档的 RR/gamehz）
 ```
 
 ## 文档

@@ -34,8 +34,6 @@ Icon?
 *.dex
 *.class
 R.java
-# RR/build 是指向 ../.build 的软链接
-RR/build
 
 # ---------- 签名密钥（绝不入库）----------
 # 自签调试密钥可由各 build.sh / make_overlay.sh 首次构建时自动生成
@@ -68,6 +66,7 @@ RRN/dist/
 # ---------- 本地研究过程产物（不进公开仓库）----------
 # 调查报告、证据集、反编译/探测脚本、过程笔记、root 实操资料、vendored QDL 工具等。
 # 仓库只展示成品（App / 模块 / 构建脚本）；这些内容留在本机，需要时直接看这里。
+# 已归档：local_analysis/RR/（原仓库根 RR/，gamehz App v1.24，功能由 RRN 覆盖）。
 /local_analysis/
 
 # ---------- 个人痕迹 / 会话记忆（不进公开仓库）----------
