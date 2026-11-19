@@ -17,6 +17,8 @@ final class Hooks {
         hookGameExit(m, cl);
         hookSetPeakFps(m, cl);
         hookSettingsUi(m, cl);
+        hookBack(m, cl);
+        m.log(Log.INFO, MainHook.TAG, "hooks installed");
     }
 
     /** 兜底：onGameAppStart 在部分启动路径里不回调，initGameHelper 一定会带包名执行。 */
@@ -32,7 +34,9 @@ final class Hooks {
                         String pkg = (String) args[0];
                         Ctx.set(ctx, pkg);
                         Pinner.schedule(ctx, pkg);
-                        m.log(Log.INFO, MainHook.TAG, "initGameHelper " + pkg);
+                        if (MainHook.DEBUG) {
+                            m.log(Log.INFO, MainHook.TAG, "initGameHelper " + pkg);
+                        }
                     }
                 } catch (Throwable t) {
                     m.log(Log.ERROR, MainHook.TAG, "record init pkg failed", t);
@@ -54,10 +58,12 @@ final class Hooks {
                 String pkg = null;
                 try {
                     Object[] args = chain.getArgs().toArray();
-                    m.log(Log.INFO, MainHook.TAG, "onGameAppStart enter " + java.util.Arrays.toString(args));
                     if (self instanceof Context && args.length > 0 && args[0] instanceof String) {
                         pkg = (String) args[0];
                         Ctx.set((Context) self, pkg);
+                        if (MainHook.DEBUG) {
+                            m.log(Log.INFO, MainHook.TAG, "onGameAppStart " + pkg);
+                        }
                     }
                 } catch (Throwable t) {
                     m.log(Log.ERROR, MainHook.TAG, "record game start failed", t);
@@ -72,7 +78,6 @@ final class Hooks {
                 }
                 return result;
             });
-            m.log(Log.INFO, MainHook.TAG, "hook onGameAppStart installed");
         } catch (Throwable t) {
             m.log(Log.ERROR, MainHook.TAG, "hook onGameAppStart failed", t);
         }
@@ -93,7 +98,9 @@ final class Hooks {
                     Object[] args = chain.getArgs().toArray();
                     if (self instanceof Context) {
                         Ctx.clear((Context) self, args.length > 0 && args[0] instanceof String ? (String) args[0] : null);
-                        m.log(Log.INFO, MainHook.TAG, "onGameAppExit " + (args.length > 0 ? args[0] : null));
+                        if (MainHook.DEBUG) {
+                            m.log(Log.INFO, MainHook.TAG, "onGameAppExit " + (args.length > 0 ? args[0] : null));
+                        }
                     }
                 } catch (Throwable t) {
                     m.log(Log.ERROR, MainHook.TAG, "clear game ctx failed", t);
@@ -118,10 +125,12 @@ final class Hooks {
                         Context ctx = (Context) args[0];
                         String pkg = Ctx.get(ctx);
                         int lock = RateStore.lockedRate(ctx, pkg);
-                        m.log(Log.INFO, MainHook.TAG, "setPeakFps pkg=" + pkg + " lock=" + lock + " arg=" + args[1]);
                         if (lock > 0) {
                             args[1] = lock;
-                            m.log(Log.INFO, MainHook.TAG, "peak fps " + pkg + " forced to " + lock);
+                            if (MainHook.DEBUG) {
+                                m.log(Log.INFO, MainHook.TAG,
+                                        "setPeakFps pkg=" + pkg + " lock=" + lock);
+                            }
                         }
                     }
                 } catch (Throwable t) {
@@ -150,6 +159,30 @@ final class Hooks {
             });
         } catch (Throwable t) {
             m.log(Log.ERROR, MainHook.TAG, "hook settings ui failed", t);
+        }
+    }
+
+    /**
+     * 整页模式的返回：宿主没有把子页交给 FragmentManager，所以退栈要自己做。
+     * OptionActivity 的关闭按钮和系统返回手势都汇聚到 OnBackPressedDispatcher.onBackPressed，
+     * 命中“锁定刷新率”整页时还原上级 PreferenceScreen 并吞掉这次返回。
+     */
+    private static void hookBack(XposedModule m, ClassLoader cl) {
+        try {
+            Class<?> c = Class.forName("androidx.activity.OnBackPressedDispatcher", false, cl);
+            Method target = c.getDeclaredMethod("onBackPressed");
+            m.hook(target).setId("y700:back").intercept(chain -> {
+                try {
+                    if (SettingsUi.handleBack()) {
+                        return null;
+                    }
+                } catch (Throwable t) {
+                    m.log(Log.ERROR, MainHook.TAG, "restore page failed", t);
+                }
+                return chain.proceed();
+            });
+        } catch (Throwable t) {
+            m.log(Log.ERROR, MainHook.TAG, "hook back failed", t);
         }
     }
 }
