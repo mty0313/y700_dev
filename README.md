@@ -1,7 +1,10 @@
 # y700_dev — 拯救者 Y700 五代（TB323FU）改造集合
 
 本仓库是联想拯救者 Y700 五代平板上的一套改造：1 个普通 App、3 个 Vector（libxposed）模块、
-1 套状态栏电池 RRO 的生成脚本、2 份调查报告，以及不依赖 Gradle / Android Studio 的构建脚本。
+1 套状态栏电池 RRO 的生成脚本，以及不依赖 Gradle / Android Studio 的构建脚本。
+
+仓库只放**成品**：源码、构建脚本、面向使用者的说明。调查过程、证据集、调试笔记留在本机
+`local_analysis/`（已在 `.gitignore` 里，不参与版本管理）。
 
 所有代码只针对 **TB323FU / ZUXOS 2.0.12.088 / Android 16（API 36）** 这一个固件，
 行为与数值都以这台机器为准。
@@ -20,9 +23,6 @@
 | [`monn/`](monn/) | Vector 模块 `com.y700.mon` | 接管游戏助手悬浮监控条 `FloatingHwInfoView` | 0.5.3 |
 | [`gamehelperHomeButton/`](gamehelperHomeButton/) | Vector 模块 `com.y700.ghhome` | 面板第 0 位加「回桌面」，点击注入 `KEYCODE_HOME` | 0.3 |
 | `.build/` | 构建脚本 + RRO 源 | 状态栏电池数字 overlay 生成器（7 族 85 个变体）等 | v3.3 |
-| [`battAnalysis/`](battAnalysis/) | 调查 | 锁屏耗电的 batterystats 分析脚本与报告 | — |
-| [`abnormalWindowAnalysis/`](abnormalWindowAnalysis/) | 调查 | 窗口状态异常（小窗残留 / `visible` 不收敛）导致 CPU 异常的报告与证据集 | — |
-| [`rootProcedure/`](rootProcedure/) | 资料 | Root 实操、EFISP / QDL 工具、状态栏电池方案 | — |
 
 三个 Vector 模块的作用域都只有 `com.zui.game.service`，互不干扰，可单独装/卸。
 
@@ -75,9 +75,8 @@ RR/                          gamehz（普通 App）
 RRN/                         Vector 模块：逐游戏刷新率锁定
 monn/                        Vector 模块：监控条接管
 gamehelperHomeButton/        Vector 模块：回桌面按钮
-battAnalysis/                耗电分析
-rootProcedure/               root 实操与工具
 .build/                      构建脚本（二进制与密钥被 gitignore）
+local_analysis/              本地研究过程产物（被 gitignore）
 ```
 
 ## 文档
@@ -86,7 +85,9 @@ rootProcedure/               root 实操与工具
   工具链，以及会把机器变砖的操作清单。
 - [`AGENTS.md`](AGENTS.md) — 操作纪律：只读诊断可直接做，改设备状态必须先说明并获同意。
   在这个仓库上跑 agent 时应先读它。
-- 各项目自带 `README.md` / `NOTES.md` / `ENV.md`，记录实现细节与已知问题。
+- 各项目自带 `README.md`，写清功能、安装、配置键、验证命令与已知限制。
+- 调查过程、证据集、实现笔记（`NOTES.md` / `PLAN.md` / 探测脚本）不在仓库里，
+  留在本机 `local_analysis/`。
 
 ## 风险与免责
 

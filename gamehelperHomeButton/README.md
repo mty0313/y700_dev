@@ -98,12 +98,14 @@ module/src/com/y700/ghhome/
   CircleDrawable.java 自绘 46dp 圆底（#596DFF，和邻居同色）
   Bridge.java        反射 / 日志工具（全部吞异常）
 docs/                标注截图（进仓库）；调试截图放 .shots/，那个目录在 .gitignore 里
-PLAN.md              探索结论、方案对比、干净度评估、踩坑记录（§10）、0.3 修订（§11）
-REVIEW.md            代码审查：问题分级、修了什么、还剩什么
 ```
 
-**为什么图标要 hook 三个地方**（`iconFgResId` / `iconFg` / `iconBg`）见 `PLAN.md` §3.4 与 §10 的踩坑记录：
-`FeatureItemHolder` 会用 `ContextCompat.getDrawable(ctx, item.iconFgResId())` 把 databinding 画好的图标再覆盖一次。
+`PLAN.md`（探索结论、方案对比、踩坑记录）与 `REVIEW.md`（代码审查）已移出仓库，
+留在本机 `local_analysis/gamehelperHomeButton/`。
+
+**为什么图标要 hook 三个地方**（`iconFgResId` / `iconFg` / `iconBg`）：
+`FeatureItemHolder` 会用 `ContextCompat.getDrawable(ctx, item.iconFgResId())`
+把 databinding 画好的图标再覆盖一次。
 
 ## 已验证 / 未验证
 

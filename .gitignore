@@ -65,16 +65,10 @@ RR/build
 RRN/.toolchain/
 RRN/dist/
 
-# ---------- vendored 上游仓库与历史二进制 ----------
-rootProcedure/tools/
-rootProcedure/extracted/
-rootProcedure/dump/
-rootProcedure/work/
-rootProcedure/payload/
-
-# ---------- 分析用原始数据（约 100M，报告与脚本仍在仓库里）----------
-battAnalysis/batterystats_*.txt
-battAnalysis/analysis/events*.jsonl
+# ---------- 本地研究过程产物（不进公开仓库）----------
+# 调查报告、证据集、反编译/探测脚本、过程笔记、root 实操资料、vendored QDL 工具等。
+# 仓库只展示成品（App / 模块 / 构建脚本）；这些内容留在本机，需要时直接看这里。
+/local_analysis/
 
 # ---------- 个人痕迹 / 会话记忆（不进公开仓库）----------
 # AI 会话记忆里有内网地址、设备序列号、私人操作记录
