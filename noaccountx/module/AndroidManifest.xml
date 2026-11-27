@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.y700.noaccountx">
+
+    <application
+        android:label="隐藏账号卡片"
+        android:hasCode="true"
+        android:allowBackup="false" />
+</manifest>

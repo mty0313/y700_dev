@@ -1,6 +1,6 @@
 # y700_dev — 拯救者 Y700 五代（TB323FU）改造集合
 
-本仓库是联想拯救者 Y700 五代平板上的一套改造：3 个 Vector（libxposed）模块、
+本仓库是联想拯救者 Y700 五代平板上的一套改造：5 个 Vector（libxposed）模块、
 1 套状态栏电池 RRO 的生成脚本，以及不依赖 Gradle / Android Studio 的构建脚本。
 
 仓库只放**成品**：源码、构建脚本、面向使用者的说明。调查过程、证据集、调试笔记留在本机
@@ -21,9 +21,12 @@
 | [`RRN/`](RRN/) | Vector 模块 `com.y700.rrn` | 在游戏助手设置页提供逐游戏开关，运行时按配置钉 `peak_refresh_rate` | 0.1 |
 | [`monn/`](monn/) | Vector 模块 `com.y700.mon` | 接管游戏助手悬浮监控条 `FloatingHwInfoView` | 0.5.3 |
 | [`gamehelperHomeButton/`](gamehelperHomeButton/) | Vector 模块 `com.y700.ghhome` | 面板第 0 位加「回桌面」，点击注入 `KEYCODE_HOME` | 0.3 |
+| [`noaccountx/`](noaccountx/) | Vector 模块 `com.y700.noaccountx` | 隐藏设置左栏顶部「账号和云服务」卡片（hook `getAvailabilityStatus()` → 3） | 0.1 |
+| [`noredot/`](noredot/) | Vector 模块 `com.y700.noredot` | 屏蔽「系统更新」小红点（把 secure 键 `lenovo_ota_new_version_found` 钳在 0） | 0.1 |
 | `.build/` | 构建脚本 + RRO 源 | 状态栏电池数字 overlay 生成器（7 族 85 个变体）等 | v3.3 |
 
-三个 Vector 模块的作用域都只有 `com.zui.game.service`，互不干扰，可单独装/卸。
+作用域：`RRN` / `monn` / `gamehelperHomeButton` 是 `com.zui.game.service`；`noaccountx` 是
+`com.android.settings`；`noredot` 是 `com.lenovo.tbengine`。互不干扰，可单独装/卸。
 
 > 曾有一个普通 App `com.y700.gamehz`（`RR/`，维护 `ext_force_refresh_rate_list` + 刷新率磁贴，
 > v1.24）：逐游戏锁定功能已由 `RRN` 覆盖，项目归档，源码不再入库，留在本机 `local_analysis/RR/`。
@@ -40,6 +43,17 @@
 
 **状态栏电池。** 用 7 族 85 个矢量变体重画整套壳体与数字，做成 RRO，
 不改 APK、不改框架。
+
+**账号卡片。** 设置左栏顶部那张「账号和云服务」卡片由
+`TopLevelLenovoAccountPreferenceController` 渲染；`noaccountx` 把它的
+`getAvailabilityStatus()` 直接返回 3（不可用），框架随之跳过该 controller。
+前身是预装静态 RRO `noaccount`（KSU 模块）——它只在 KSU 把 overlay 挂进 Settings
+的 mount namespace 时有效，而 Settings 是 uid 1000，这条路依赖开机赛跑、不可靠，
+**已作废**，改用 Vector 注入（`noaccountx`）。
+
+**更新红点。** 设置「系统更新」红点与桌面角标读 secure 键
+`lenovo_ota_new_version_found`；`noredot` 在 `com.lenovo.tbengine` 进程里把对该键的写入
+强制改成 0，并主动清一次现值，红点不再出现。只掐写方，不碰 settings / launcher。
 
 ## 构建
 
@@ -59,6 +73,8 @@ JDK 17 用系统装的即可（macOS 上在 `~/Library/Java/JavaVirtualMachines/
 cd monn/module && ./build.sh
 cd RRN/module && ./build.sh
 cd gamehelperHomeButton/module && ./build.sh
+cd noaccountx/module && ./build.sh
+cd noredot/module && ./build.sh
 ```
 
 - 签名密钥（`*.jks` / `*.keystore`）不在仓库里，各 `build.sh` 在密钥缺失时用 `keytool` 生成一个自签调试密钥。
@@ -73,6 +89,8 @@ TB323FU_Y700_GEN5_2026.md    设备事实：机型、刷新率机制、工具链
 RRN/                         Vector 模块：逐游戏刷新率锁定
 monn/                        Vector 模块：监控条接管
 gamehelperHomeButton/        Vector 模块：回桌面按钮
+noaccountx/                  Vector 模块：隐藏账号与云服务卡片
+noredot/                     Vector 模块：屏蔽系统更新红点
 .build/                      构建脚本（二进制与密钥被 gitignore）
 local_analysis/              本地研究过程产物（被 gitignore，含归档的 RR/gamehz）
 ```

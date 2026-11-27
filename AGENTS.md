@@ -86,6 +86,8 @@ binder.so  scene-daemon  toolkit/  measure.sh  rate.sh  rate2.sh  input_devices
 | `RRN/` | Vector 模块：hook 游戏助手做逐游戏刷新率锁定 + 设置页列表（当前主力） | `RRN/README.md` |
 | `monn/` | Vector 模块：接管游戏助手监控条 `FloatingHwInfoView`（设备上现役的监控条） | `monn/README.md` |
 | `gamehelperHomeButton/` | Vector 模块：游戏助手面板第 0 位加「回桌面」按钮（hook `FeatureListAdapter.submit` + 注入 HOME） | `gamehelperHomeButton/README.md` |
+| `noaccountx/` | Vector 模块：隐藏设置左栏顶部「账号和云服务」卡片（hook `TopLevelLenovoAccountPreferenceController.getAvailabilityStatus` → 3）。前身是 `.build/make_noaccount.sh` 打的静态 RRO，已证实对 uid 1000 不可靠（已作废） | `noaccountx/README.md` |
+| `noredot/` | Vector 模块：屏蔽「系统更新」小红点（hook `com.lenovo.tbengine` 的 `SystemSettings.putSecureSetting`，把 `lenovo_ota_new_version_found` 钳在 0） | `noredot/README.md` |
 | `local_analysis/` | 本地研究过程产物（调查报告、证据集、`NOTES.md` / `PLAN.md`、探测脚本、root 实操资料、**已归档的 `RR/`（gamehz App）**）。**在 `.gitignore` 里，不入库** | 各子目录自带文档 |
 
 注：`local_analysis/rootProcedure/tools/qdl/` 是 vendored 的 QDL 仓库，其自带的 `AGENTS.md` 属于上游文件，
