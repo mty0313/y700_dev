@@ -11,8 +11,8 @@ AJ="$BASE/platform-36/android.jar"
 LIBS="./libs"
 OUT="./build"
 KS="./y700mon.jks"
-VERSION_CODE=26
-VERSION_NAME=0.5.3
+VERSION_CODE=27
+VERSION_NAME=0.5.4
 APK_NAME="y700-mon-${VERSION_NAME}.apk"
 
 die() { print -u2 "错误: $*"; exit 1 }
@@ -39,6 +39,17 @@ print -- "javac: $JAVAC"
 
 rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/dex"
+
+CLANG=${CLANG:-/Library/Developer/CommandLineTools/usr/bin/clang}
+LLD="$BT/lld-bin/lld"
+[[ -x "$CLANG" ]] || die "找不到 clang: $CLANG"
+[[ -x "$LLD" ]] || die "找不到 lld: $LLD"
+
+print -- "--- 0/5 编译 JNI (kgslfix) ---"
+mkdir -p "$OUT/lib"
+"$CLANG" --target=aarch64-linux-android21 -fPIC -O2 -fno-stack-protector -fno-builtin -nostdlib \
+  -c jni/kgslfix.c -o "$OUT/kgslfix.o"
+"$LLD" -flavor gnu -shared -o "$OUT/lib/liby700kgsl.so" "$OUT/kgslfix.o"
 
 print -- "--- 1/5 编译 Java ---"
 find src -name '*.java' > "$OUT/sources.txt"
@@ -69,14 +80,15 @@ fi
 print -- "--- 4/5 塞 dex 与 META-INF ---"
 # 用 python 写 zip 条目：路径要精确是 classes.dex 与 META-INF/xposed/*，
 # 老写法依赖子 shell 的 cd，在本机会被沙箱拦住。
-python3 - "$OUT/base.apk" "$OUT/dex/classes.dex" resources <<'PY'
+python3 - "$OUT/base.apk" "$OUT/dex/classes.dex" resources "$OUT/lib/liby700kgsl.so" <<'PY'
 import os
 import sys
 import zipfile
 
-apk, dex, res_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+apk, dex, res_dir, so = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 with zipfile.ZipFile(apk, "a", zipfile.ZIP_DEFLATED) as z:
     z.write(dex, "classes.dex")
+    z.write(so, "lib/arm64-v8a/liby700kgsl.so")
     for root, _dirs, files in os.walk(res_dir):
         for f in files:
             p = os.path.join(root, f)

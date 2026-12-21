@@ -6,7 +6,7 @@
 
 - 不动系统文件、不改宿主 APK，只在 `com.zui.game.service` 进程内 hook
 - 取消作用域 → 监控条立刻恢复官方样式
-- 当前版本 **0.5.3**，已在 TB323FU（ZUXOS 2.0.12.088 / Android 16）横屏游戏内实测
+- 当前版本 **0.5.4**，已在 TB323FU（ZUXOS 2.0.12.088 / Android 16）横屏游戏内实测
 
 ## 有哪些项
 
@@ -17,7 +17,7 @@
 | `ctemp` | CPU 结温 | 自采（sysfs） |
 | `gpu` | GPU 频率 | 宿主 |
 | `gtemp` | GPU 结温 | 自采（sysfs） |
-| `gpupct` | GPU 占用 | 自采（sysfs） |
+| `gpupct` | GPU 占用 | 自采（sysfs；RE7 冷启动会通过 KGSL ioctl 关掉 pwrscale，模块会自动调同一 ioctl 恢复） |
 | `temp` | 机身温度 | 宿主 |
 | `pwr` | 离电功耗 | 自采（`BatteryManager`） |
 | `batt` | 电量 | 宿主 |
@@ -87,6 +87,8 @@ adb logcat -s Y700MON
   该形态下读数假设不成立（一排 `--`），接管只会更糟。
 
 ## 构建
+
+构建会用系统 clang 交叉编译 `jni/kgslfix.c`（arm64 Android，纯 syscall）并用 build-tools 的 lld 链接；需要 Xcode Command Line Tools 的 `/Library/Developer/CommandLineTools/usr/bin/clang`（或 `CLANG=...` 覆盖）。
 
 ```bash
 cd module && ./build.sh       # 版本号在 build.sh 顶部，约 3~4 秒

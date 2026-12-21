@@ -33,6 +33,8 @@ final class Metrics {
 
     /** 只由采样线程写，主线程读；volatile 保证可见性（最坏显示晚一帧）。 */
     private static volatile String gpuPctText = "--";
+    /** 最近一次 gpubusy 采样 total<=0（GPU 休眠，或 pwrscale 被关后停止更新）。 */
+    static volatile boolean gpuTotalZero;
     private static volatile String cpuTempText = "--";
     private static volatile String gpuTempText = "--";
 
@@ -76,6 +78,7 @@ final class Metrics {
     }
 
     private static String readGpuPercent() {
+        gpuTotalZero = false;
         try (BufferedReader r = new BufferedReader(new FileReader(KGSL_BUSY), 64)) {
             String line = r.readLine();
             if (line == null) return "--";
@@ -83,11 +86,12 @@ final class Metrics {
             if (f.length < 2) return "--";
             long busy = Long.parseLong(f[0]);
             long total = Long.parseLong(f[1]);
-            if (total <= 0) return "0%";                           // GPU 休眠
+            if (total <= 0) { gpuTotalZero = true; return "0%"; }  // GPU 休眠/统计被关
             if (busy < 0 || busy > total) return "--";
             int pct = (int) Math.round(100.0 * busy / total);
             return Math.min(100, Math.max(0, pct)) + "%";
         } catch (Throwable t) {
+            gpuTotalZero = false;
             return "--";
         }
     }

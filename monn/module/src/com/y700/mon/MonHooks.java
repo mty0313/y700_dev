@@ -1,5 +1,6 @@
 package com.y700.mon;
 
+import android.content.pm.ApplicationInfo;
 import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
@@ -28,6 +29,11 @@ final class MonHooks {
     }
 
     static void install(XposedModule m, ClassLoader cl) {
+        try {
+            ApplicationInfo ai = m.getModuleApplicationInfo();
+            if (ai != null) KgslFix.setModulePaths(ai.sourceDir, ai.nativeLibraryDir);
+        } catch (Throwable ignored) {
+        }
         hookHwInfo(m, cl);
         hookTouch(m, cl);
     }
